@@ -2,8 +2,20 @@ mod modules;
 
 use modules::db_manager::{DatabaseConfigInfo, DatabaseTestResult};
 use modules::settings::{AppSettings, NormalizedProjectPath};
-use modules::web_config::{WebAutoConfigRequest, WebAutoConfigResult, WebProjectInspection};
+use modules::tomcat_manager::{PublicIpPreview, PublicIpResult, TomcatCmdStatus, TomcatInspection};
+use modules::web_config::{
+    JavaEnvInfo, WebAutoConfigRequest, WebAutoConfigResult, WebProjectInspection,
+};
+use serde::Serialize;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogFileReadResult {
+    pub content: String,
+    pub truncated: bool,
+    pub total_bytes: u64,
+}
 
 #[tauri::command]
 async fn get_settings() -> Result<AppSettings, String> {
@@ -102,6 +114,218 @@ async fn read_text_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn detect_java_env(project_path: Option<String>) -> Result<JavaEnvInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::web_config::detect_java_env(project_path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Detect Java task error: {}", e))
+}
+
+#[tauri::command]
+async fn inspect_tomcat_config(
+    tomcat_path: Option<String>,
+    project_path: Option<String>,
+) -> Result<TomcatInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::inspect_tomcat_config(
+            tomcat_path.as_deref(),
+            project_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Inspect Tomcat task error: {}", e))
+}
+
+#[tauri::command]
+async fn activate_tomcat_users(tomcat_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::activate_tomcat_users(&tomcat_path)
+    })
+    .await
+    .map_err(|e| format!("Activate Tomcat users task error: {}", e))?
+}
+
+#[tauri::command]
+async fn run_tomcat(
+    app: tauri::AppHandle,
+    tomcat_path: Option<String>,
+) -> Result<TomcatCmdStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::start_tomcat_background(app, tomcat_path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Run Tomcat task error: {}", e))?
+}
+
+#[tauri::command]
+async fn stop_tomcat(app: tauri::AppHandle) -> Result<TomcatCmdStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::stop_tomcat_background(Some(&app))
+    })
+    .await
+    .map_err(|e| format!("Stop Tomcat task error: {}", e))?
+}
+
+#[tauri::command]
+async fn get_tomcat_cmd_state() -> Result<TomcatCmdStatus, String> {
+    Ok(modules::tomcat_manager::get_tomcat_cmd_state())
+}
+
+#[tauri::command]
+async fn clear_tomcat_cmd_logs() -> Result<(), String> {
+    modules::tomcat_manager::clear_tomcat_cmd_logs();
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_local_machine_ip() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(modules::tomcat_manager::detect_local_machine_ip)
+        .await
+        .map_err(|e| format!("Detect IP task error: {}", e))?
+}
+
+#[tauri::command]
+async fn preview_public_ip(
+    project_path: Option<String>,
+    tomcat_path: Option<String>,
+) -> Result<PublicIpPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::preview_public_ip(
+            project_path.as_deref(),
+            tomcat_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Preview public IP task error: {}", e))?
+}
+
+#[tauri::command]
+async fn apply_public_ip(
+    project_path: Option<String>,
+    tomcat_path: Option<String>,
+    target_ip: Option<String>,
+) -> Result<PublicIpResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::apply_public_ip(
+            project_path.as_deref(),
+            tomcat_path.as_deref(),
+            target_ip.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Apply public IP task error: {}", e))?
+}
+
+#[tauri::command]
+async fn open_url_in_browser(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Only http:// and https:// URLs can be opened.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {}", e))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn save_text_file(path: String, content: String) -> Result<String, String> {
+    let clean = path.trim().trim_matches('"').replace('/', "\\");
+    let p = Path::new(&clean);
+    if !p.is_file() {
+        return Err(format!("File does not exist: {}", clean));
+    }
+
+    let existing_bytes =
+        std::fs::read(p).map_err(|e| format!("Failed to read existing file '{}': {}", clean, e))?;
+    let (_, orig_enc) = modules::encoding::detect_and_decode_text(&existing_bytes);
+    let lower_name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let target_enc = if lower_name.ends_with(".xml") || lower_name == ".classpath" {
+        modules::encoding::detect_xml_declared_encoding(&content, orig_enc)
+    } else {
+        orig_enc
+    };
+
+    let encoded = modules::encoding::encode_text(&content, target_enc)
+        .or_else(|_| {
+            modules::encoding::encode_text(&content, modules::encoding::TextEncoding::Utf8)
+        })
+        .map_err(|e| format!("Failed to encode '{}': {}", clean, e))?;
+
+    std::fs::write(p, encoded).map_err(|e| format!("Failed to save '{}': {}", clean, e))?;
+    Ok(clean)
+}
+
+#[tauri::command]
+async fn read_log_file(path: String) -> Result<LogFileReadResult, String> {
+    let clean = path.trim().trim_matches('"').replace('/', "\\");
+    let p = Path::new(&clean);
+    if !p.is_file() {
+        return Err(format!("Log file does not exist: {}", clean));
+    }
+    let meta = std::fs::metadata(p).map_err(|e| format!("Failed to stat log file: {}", e))?;
+    let total_bytes = meta.len();
+    const MAX_FULL_BYTES: u64 = 2 * 1024 * 1024;
+    const TAIL_BYTES: u64 = 1024 * 1024;
+
+    if total_bytes <= MAX_FULL_BYTES {
+        let bytes = std::fs::read(p).map_err(|e| format!("Failed to read log file: {}", e))?;
+        let (decoded, _) = modules::encoding::detect_and_decode_text(&bytes);
+        return Ok(LogFileReadResult {
+            content: decoded,
+            truncated: false,
+            total_bytes,
+        });
+    }
+
+    let mut file =
+        std::fs::File::open(p).map_err(|e| format!("Failed to open log file: {}", e))?;
+    let start_pos = total_bytes.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start_pos))
+        .map_err(|e| format!("Failed to seek log file: {}", e))?;
+    let mut tail_buf = Vec::with_capacity(TAIL_BYTES as usize);
+    file.read_to_end(&mut tail_buf)
+        .map_err(|e| format!("Failed to read log tail: {}", e))?;
+
+    let slice = if let Some(nl_pos) = tail_buf.iter().position(|&b| b == b'\n') {
+        &tail_buf[nl_pos + 1..]
+    } else {
+        &tail_buf[..]
+    };
+    let (decoded, _) = modules::encoding::detect_and_decode_text(slice);
+
+    Ok(LogFileReadResult {
+        content: decoded,
+        truncated: true,
+        total_bytes,
+    })
+}
+
+#[tauri::command]
 async fn open_file_in_text_editor(path: String) -> Result<String, String> {
     modules::editor::open_file_in_text_editor(&path)
 }
@@ -172,11 +396,29 @@ pub fn run() {
             run_web_auto_config,
             inspect_database_config,
             test_database_connection,
+            detect_java_env,
+            inspect_tomcat_config,
+            activate_tomcat_users,
+            run_tomcat,
+            stop_tomcat,
+            get_tomcat_cmd_state,
+            clear_tomcat_cmd_logs,
+            get_local_machine_ip,
+            preview_public_ip,
+            apply_public_ip,
+            open_url_in_browser,
             read_text_file,
+            save_text_file,
+            read_log_file,
             open_file_in_text_editor,
             open_path_in_explorer,
             save_web_defaults
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                modules::tomcat_manager::kill_managed_tomcat_sync();
+            }
+        });
 }

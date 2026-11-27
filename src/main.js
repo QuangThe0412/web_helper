@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 let projectTabs = [];
 let activeTabId = null;
@@ -6,6 +7,14 @@ let tabCounter = 0;
 let historyListCache = [];
 let darkTheme = false;
 let dbPasswordVisible = false;
+let tomcatPasswordVisible = false;
+let globalJavaInfo = null;
+let lastTomcatInspection = null;
+let lastPublicIpPreview = null;
+let cmdPanelVisible = false;
+let tomcatRunningState = { running: false, pid: null, url: null, tomcat_path: null };
+let cmdLogLines = [];
+const MAX_CMD_LINES_UI = 1500;
 
 function normalizeProjectKeyLocal(rawPath) {
   const clean = String(rawPath || '').trim().replace(/^["']+|["']+$/g, '').replace(/\//g, '\\');
@@ -46,12 +55,19 @@ function createTabState(projectPath = '') {
     projectPathKey: normalizeProjectKeyLocal(projectPath),
     inspection: null,
     dbInfo: null,
+    javaInfo: globalJavaInfo,
     dbConnStatus: 'idle',
     dbConnMessage: '',
     dbConnDurationMs: null,
     dbConnSeq: 0,
     activePreviewKey: 'database_properties',
     previewContent: '',
+    previewFilePath: '',
+    previewOriginalContent: '',
+    previewDraftContent: '',
+    previewEditable: false,
+    previewDirty: false,
+    previewTruncatedInfo: '',
     activityLogs: [],
     footerStatus: 'Ready',
   };
@@ -257,6 +273,11 @@ function renderFilePathRows(tab) {
   });
 }
 
+function getFileBadgeClass(st) {
+  if (!st || !st.found) return 'badge-red';
+  return st.needs_fix ? 'badge-yellow' : 'badge-green';
+}
+
 function renderAutoConfigInputs(tab) {
   const insp = (tab && tab.inspection) || null;
   const dbHost = document.getElementById('input-db-host');
@@ -266,20 +287,26 @@ function renderAutoConfigInputs(tab) {
   const ssoCtx = document.getElementById('input-sso-context');
   const ssoDom = document.getElementById('input-sso-domain');
   const logDir = document.getElementById('input-log-dir');
-  const propDir = document.getElementById('input-property-dir');
+  const log4jNote = document.getElementById('log4j-detail-note');
+  const webxmlPropDir = document.getElementById('input-webxml-property-dir');
+  const proplocPath = document.getElementById('input-proploc-path');
   const tomcatRoot = document.getElementById('input-tomcat-root');
   const tomcatRuntime = document.getElementById('input-tomcat-runtime');
-  const missingLibsNote = document.getElementById('missing-libs-note');
+  const webLibsNote = document.getElementById('web-libs-note');
   const libBadge = document.getElementById('web-lib-summary-badge');
 
   if (!insp || !insp.is_valid_directory) {
     if (logDir) logDir.value = '';
-    if (propDir) propDir.value = '';
-    if (missingLibsNote) missingLibsNote.textContent = 'Select a valid Web project directory.';
+    if (log4jNote) log4jNote.textContent = 'Select a valid Web project directory.';
+    if (webxmlPropDir) webxmlPropDir.value = '';
+    if (proplocPath) proplocPath.value = '';
+    if (webLibsNote) webLibsNote.textContent = 'Select a valid Web project directory.';
     setStatusBadge(libBadge, 'WEB-INF/lib: 0 JARs', 'badge-gray');
     setStatusBadge(document.getElementById('cfg-status-db'), 'N/A', 'badge-gray');
     setStatusBadge(document.getElementById('cfg-status-sso'), 'N/A', 'badge-gray');
-    setStatusBadge(document.getElementById('cfg-status-paths'), 'N/A', 'badge-gray');
+    setStatusBadge(document.getElementById('cfg-status-log4j'), 'N/A', 'badge-gray');
+    setStatusBadge(document.getElementById('cfg-status-webxml'), 'N/A', 'badge-gray');
+    setStatusBadge(document.getElementById('cfg-status-proploc'), 'N/A', 'badge-gray');
     setStatusBadge(document.getElementById('cfg-status-classpath'), 'N/A', 'badge-gray');
     return;
   }
@@ -291,7 +318,14 @@ function renderAutoConfigInputs(tab) {
   if (ssoCtx) ssoCtx.value = insp.default_portal_context_path || `/${insp.project_name}`;
   if (ssoDom) ssoDom.value = insp.default_portal_domain || 'http://localhost:8080';
   if (logDir) logDir.value = insp.expected_log_dir || '';
-  if (propDir) propDir.value = insp.expected_properties_dir || '';
+  if (log4jNote) {
+    log4jNote.textContent = insp.stcliblog4j_properties.detail || '-';
+    log4jNote.title = insp.stcliblog4j_properties.detail || '';
+  }
+  if (webxmlPropDir) webxmlPropDir.value = insp.expected_properties_dir || '';
+  if (proplocPath) {
+    proplocPath.value = (insp.expected_properties_dir || '').replace(/\//g, '\\');
+  }
   if (tomcatRoot && insp.detected_tomcat_path) {
     tomcatRoot.value = insp.detected_tomcat_path;
   }
@@ -299,56 +333,91 @@ function renderAutoConfigInputs(tab) {
     tomcatRuntime.value = insp.derived_tomcat_runtime || 'Apache Tomcat v11.0';
   }
 
+  const jarCount = insp.web_lib_jar_count || 0;
   const missingList = insp.missing_lib_jars || [];
-  if (missingLibsNote) {
-    missingLibsNote.textContent =
+  if (webLibsNote) {
+    if (jarCount === 0) {
+      webLibsNote.textContent = 'No JARs in WEB-INF/lib';
+    } else if (insp.has_web_app_container) {
+      webLibsNote.textContent = `${jarCount} JAR(s) (Web App Libraries container active)`;
+    } else if (missingList.length === 0) {
+      webLibsNote.textContent = `${jarCount} JAR(s) (all in .classpath)`;
+    } else {
+      webLibsNote.textContent = `${jarCount} JAR(s) (${missingList.length} not in explicit kind="lib")`;
+    }
+    webLibsNote.title =
       missingList.length > 0
-        ? `${missingList.length} JAR(s) to add: ${missingList.join(', ')}`
-        : `All ${insp.web_lib_jar_count || 0} JAR(s) already linked`;
-    missingLibsNote.title = missingList.join('\n') || missingLibsNote.textContent;
+        ? `Not explicitly listed as kind="lib":\n${missingList.join('\n')}`
+        : webLibsNote.textContent;
   }
   if (libBadge) {
     setStatusBadge(
       libBadge,
-      `WEB-INF/lib: ${insp.web_lib_jar_count || 0} JARs (${missingList.length} missing)`,
-      missingList.length > 0 ? 'badge-yellow' : 'badge-green'
+      `WEB-INF/lib: ${jarCount} JARs`,
+      insp.has_web_app_container || missingList.length === 0 ? 'badge-green' : 'badge-gray'
     );
   }
 
   const dbSt = insp.database_properties;
-  setStatusBadge(
-    document.getElementById('cfg-status-db'),
-    dbSt.status,
-    !dbSt.found ? 'badge-red' : dbSt.needs_fix ? 'badge-yellow' : 'badge-green'
-  );
+  setStatusBadge(document.getElementById('cfg-status-db'), dbSt.status, getFileBadgeClass(dbSt));
+
   const ssoSt = insp.ssoclient_properties;
-  setStatusBadge(
-    document.getElementById('cfg-status-sso'),
-    ssoSt.status,
-    !ssoSt.found ? 'badge-red' : ssoSt.needs_fix ? 'badge-yellow' : 'badge-green'
-  );
-  const pathsNeedFix =
-    insp.stcliblog4j_properties.needs_fix ||
-    insp.web_xml.needs_fix ||
-    insp.propertie_location.needs_fix;
-  setStatusBadge(
-    document.getElementById('cfg-status-paths'),
-    pathsNeedFix ? 'NEEDS FIX' : 'OK',
-    pathsNeedFix ? 'badge-yellow' : 'badge-green'
-  );
+  setStatusBadge(document.getElementById('cfg-status-sso'), ssoSt.status, getFileBadgeClass(ssoSt));
+
+  const log4jSt = insp.stcliblog4j_properties;
+  setStatusBadge(document.getElementById('cfg-status-log4j'), log4jSt.status, getFileBadgeClass(log4jSt));
+
+  const webxmlSt = insp.web_xml;
+  setStatusBadge(document.getElementById('cfg-status-webxml'), webxmlSt.status, getFileBadgeClass(webxmlSt));
+
+  const proplocSt = insp.propertie_location;
+  setStatusBadge(document.getElementById('cfg-status-proploc'), proplocSt.status, getFileBadgeClass(proplocSt));
+
   const cpSt = insp.classpath_file;
-  setStatusBadge(
-    document.getElementById('cfg-status-classpath'),
-    cpSt.status,
-    !cpSt.found ? 'badge-red' : cpSt.needs_fix ? 'badge-yellow' : 'badge-green'
-  );
+  setStatusBadge(document.getElementById('cfg-status-classpath'), cpSt.status, getFileBadgeClass(cpSt));
+}
+
+function setFooterPillState(el, state) {
+  if (!el) return;
+  el.classList.remove('footer-state-ok', 'footer-state-warn', 'footer-state-err');
+  if (state) {
+    el.classList.add(`footer-state-${state}`);
+  }
 }
 
 function renderFooterUI(tab) {
+  const javaBtn = document.getElementById('footer-java-btn');
+  const javaVal = document.getElementById('footer-java-val');
+  const tomcatBtn = document.getElementById('footer-tomcat-btn');
   const tomcatVal = document.getElementById('footer-tomcat-val');
   const dbVal = document.getElementById('footer-db-val');
   const dbBtn = document.getElementById('footer-db-btn');
   const statusEl = document.getElementById('footer-status-text');
+
+  const javaInfo = (tab && tab.javaInfo) || globalJavaInfo;
+  if (javaVal) {
+    if (!javaInfo) {
+      javaVal.textContent = 'Detecting...';
+      setFooterPillState(javaBtn, 'warn');
+      if (javaBtn) javaBtn.title = 'Click to inspect Java / JDK environment';
+    } else if (!javaInfo.found) {
+      javaVal.textContent = 'Not found';
+      setFooterPillState(javaBtn, 'err');
+      if (javaBtn) javaBtn.title = 'Java not found in PATH, JAVA_HOME, or standard JDK folders';
+    } else {
+      javaVal.textContent = javaInfo.summary_label || javaInfo.path_version || 'Detected';
+      setFooterPillState(javaBtn, 'ok');
+      if (javaBtn) {
+        javaBtn.title = [
+          `Active java: ${javaInfo.path_version || 'N/A'}`,
+          `java.exe: ${javaInfo.java_exe || 'N/A'}`,
+          `JAVA_HOME: ${javaInfo.java_home || 'N/A'}`,
+          `JAVA_HOME Ver: ${javaInfo.java_home_version || 'N/A'}`,
+          `.classpath JRE: ${javaInfo.classpath_jre || 'N/A'}`,
+        ].join('\n');
+      }
+    }
+  }
 
   const insp = tab && tab.inspection;
   const tcPath =
@@ -357,34 +426,58 @@ function renderFooterUI(tab) {
       document.getElementById('input-tomcat-root').value.trim()) ||
     '';
   if (tomcatVal) {
-    tomcatVal.textContent = tcPath || 'Not detected';
-    tomcatVal.title = tcPath || 'Click to browse local Apache Tomcat folder';
-  }
-
-  if (dbBtn) {
-    dbBtn.classList.remove('footer-db-ok', 'footer-db-err', 'footer-db-testing');
-  }
-  const dbInfo = tab && tab.dbInfo;
-  if (!dbVal) return;
-
-  if (!dbInfo || !dbInfo.found) {
-    dbVal.textContent = 'N/A';
-    if (dbBtn) {
-      dbBtn.title = 'Click to inspect & test Database connection';
+    if (!tcPath) {
+      tomcatVal.textContent = 'Not found';
+      setFooterPillState(tomcatBtn, 'err');
+      if (tomcatBtn) tomcatBtn.title = 'Apache Tomcat not found — click to select folder';
+    } else {
+      tomcatVal.textContent = tcPath;
+      setFooterPillState(tomcatBtn, 'ok');
+      if (tomcatBtn) tomcatBtn.title = tcPath;
     }
-  } else {
-    dbVal.textContent = dbInfo.summary_label || 'Configured';
-    const st = (tab && tab.dbConnStatus) || 'idle';
-    if (dbBtn) {
-      if (st === 'ok') dbBtn.classList.add('footer-db-ok');
-      else if (st === 'failed') dbBtn.classList.add('footer-db-err');
-      else if (st === 'testing') dbBtn.classList.add('footer-db-testing');
-      dbBtn.title = [
-        `Server: ${dbInfo.effective_server || '-'}`,
-        `Database: ${dbInfo.database || '-'}`,
-        `User: ${dbInfo.user || '-'}`,
-        `Connection: ${st.toUpperCase()}${tab.dbConnMessage ? ` - ${tab.dbConnMessage}` : ''}`,
-      ].join('\n');
+  }
+
+  const dbInfo = tab && tab.dbInfo;
+  if (dbVal) {
+    const hasValidProject = !!(tab && tab.projectPath && insp && insp.is_valid_directory);
+    if (!hasValidProject) {
+      dbVal.textContent = 'N/A';
+      setFooterPillState(dbBtn, 'err');
+      if (dbBtn) {
+        dbBtn.title = 'No valid Web project opened — cannot test Database connection';
+      }
+    } else if (!dbInfo || !dbInfo.found || !dbInfo.effective_server) {
+      dbVal.textContent =
+        dbInfo && dbInfo.summary_label && dbInfo.summary_label !== 'N/A'
+          ? dbInfo.summary_label
+          : 'Not found';
+      setFooterPillState(dbBtn, 'err');
+      if (dbBtn) {
+        dbBtn.title =
+          (dbInfo && dbInfo.warning_message) ||
+          tab.dbConnMessage ||
+          'Database configuration missing or incomplete — cannot test connection';
+      }
+    } else {
+      const st = (tab && tab.dbConnStatus) || 'idle';
+      if (st === 'ok') {
+        dbVal.textContent = dbInfo.summary_label || 'Connected';
+        setFooterPillState(dbBtn, 'ok');
+      } else if (st === 'testing') {
+        dbVal.textContent = `${dbInfo.summary_label || 'Testing'} (...)`;
+        setFooterPillState(dbBtn, 'warn');
+      } else {
+        dbVal.textContent = dbInfo.summary_label || 'Failed';
+        setFooterPillState(dbBtn, 'err');
+      }
+      if (dbBtn) {
+        dbBtn.title = [
+          `Server: ${dbInfo.effective_server || '-'}`,
+          `Database: ${dbInfo.database || '-'}`,
+          `User: ${dbInfo.user || '-'}`,
+          `Connection: ${st.toUpperCase()}${tab.dbConnMessage ? ` - ${tab.dbConnMessage}` : ''}`,
+        ].join('\n');
+      }
     }
   }
 
@@ -396,7 +489,14 @@ function renderFooterUI(tab) {
 async function loadPreviewFileForTab(tab, key) {
   if (!tab) return;
   tab.activePreviewKey = key || 'database_properties';
+  tab.previewDirty = false;
+  tab.previewTruncatedInfo = '';
+
   if (tab.activePreviewKey === 'activity_log') {
+    tab.previewFilePath = '';
+    tab.previewEditable = false;
+    tab.previewOriginalContent = '';
+    tab.previewDraftContent = '';
     if (tab.id === activeTabId) renderPreviewPane(tab);
     return;
   }
@@ -404,36 +504,102 @@ async function loadPreviewFileForTab(tab, key) {
   const insp = tab.inspection;
   const st = insp ? insp[tab.activePreviewKey] : null;
   if (!st || !st.found || !st.path) {
-    tab.previewContent = st
+    tab.previewFilePath = '';
+    tab.previewEditable = false;
+    tab.previewOriginalContent = st
       ? `File does not exist on disk.\nSearched path: ${st.expected_path}`
       : 'Select a Web project directory to inspect files.';
+    tab.previewDraftContent = tab.previewOriginalContent;
+    tab.previewContent = tab.previewOriginalContent;
     if (tab.id === activeTabId) renderPreviewPane(tab);
+    return;
+  }
+
+  tab.previewFilePath = st.path;
+
+  if (tab.activePreviewKey === 'stclib_app_log') {
+    try {
+      const logRes = await invoke('read_log_file', { path: st.path });
+      const text = (logRes && logRes.content) || '';
+      tab.previewOriginalContent = text;
+      tab.previewDraftContent = text;
+      tab.previewContent = text;
+      tab.previewEditable = !(logRes && logRes.truncated);
+      if (logRes && logRes.truncated) {
+        const mb = (logRes.total_bytes / (1024 * 1024)).toFixed(2);
+        tab.previewTruncatedInfo = ` [Tail 1 MB of ${mb} MB - Read Only]`;
+      }
+    } catch (err) {
+      tab.previewEditable = false;
+      tab.previewOriginalContent = `Failed to read log file:\n${err}`;
+      tab.previewDraftContent = tab.previewOriginalContent;
+      tab.previewContent = tab.previewOriginalContent;
+    }
+    if (tab.id === activeTabId) renderPreviewPane(tab, { scrollToBottom: true });
     return;
   }
 
   try {
     const content = await invoke('read_text_file', { path: st.path });
+    tab.previewOriginalContent = content;
+    tab.previewDraftContent = content;
     tab.previewContent = content;
+    tab.previewEditable = true;
   } catch (err) {
-    tab.previewContent = `Failed to read file:\n${err}`;
+    tab.previewEditable = false;
+    tab.previewOriginalContent = `Failed to read file:\n${err}`;
+    tab.previewDraftContent = tab.previewOriginalContent;
+    tab.previewContent = tab.previewOriginalContent;
   }
   if (tab.id === activeTabId) {
     renderPreviewPane(tab);
   }
 }
 
-function renderPreviewPane(tab) {
-  const tabsBar = document.getElementById('preview-tabs-bar');
+function updateSaveReloadButtonsState(tab) {
+  const titleEl = document.getElementById('preview-pane-title');
+  const saveBtn = document.getElementById('btn-save-active-file');
+  const openLogBtn = document.getElementById('btn-open-stc-applog');
+  const reloadBtn = document.getElementById('btn-reload-active-file');
+  const key = (tab && tab.activePreviewKey) || 'database_properties';
+  const canReload = !!(tab && key !== 'activity_log' && tab.previewFilePath);
+  const canSave = !!(tab && tab.previewEditable && tab.previewFilePath && tab.previewDirty);
+  const insp = tab && tab.inspection;
+  const logSt = insp ? insp.stclib_app_log : null;
+
+  if (titleEl) {
+    titleEl.textContent = tab && tab.previewDirty ? 'File Preview *' : 'File Preview';
+  }
+  if (saveBtn) {
+    saveBtn.disabled = !canSave;
+    saveBtn.classList.toggle('btn-dirty', !!(tab && tab.previewDirty && tab.previewEditable));
+  }
+  if (openLogBtn) {
+    openLogBtn.disabled = !(insp && insp.is_valid_directory);
+    openLogBtn.classList.toggle('btn-active-log', key === 'stclib_app_log');
+    if (logSt && logSt.found && logSt.path) {
+      openLogBtn.title = `Open stclibApp.log (${logSt.path})`;
+    } else if (logSt && logSt.expected_path) {
+      openLogBtn.title = `stclibApp.log [Missing]: ${logSt.expected_path}`;
+    } else {
+      openLogBtn.title = 'Open stclibApp.log (resolved from stcliblog4j.properties)';
+    }
+  }
+  if (reloadBtn) {
+    reloadBtn.disabled = !canReload;
+  }
+}
+
+function renderPreviewPane(tab, options = {}) {
   const pathBar = document.getElementById('preview-file-path-bar');
-  const contentEl = document.getElementById('code-viewer-content');
+  const editorEl = document.getElementById('code-editor-textarea');
   const openActiveBtn = document.getElementById('btn-open-active-file');
 
   const key = (tab && tab.activePreviewKey) || 'database_properties';
-  if (tabsBar) {
-    tabsBar.querySelectorAll('.preview-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.key === key);
-    });
-  }
+
+  document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key]').forEach((sec) => {
+    sec.classList.toggle('cfg-section-active', sec.dataset.previewKey === key);
+  });
 
   if (key === 'activity_log') {
     if (pathBar) pathBar.textContent = 'Web Helper - Auto Config Activity Log';
@@ -441,29 +607,126 @@ function renderPreviewPane(tab) {
       openActiveBtn.disabled = true;
       openActiveBtn.dataset.filePath = '';
     }
-    if (contentEl) {
-      contentEl.textContent =
+    if (editorEl) {
+      editorEl.readOnly = true;
+      editorEl.value =
         tab && tab.activityLogs && tab.activityLogs.length > 0
           ? tab.activityLogs.join('\n')
           : 'No activity logged yet.';
+      editorEl.scrollTop = editorEl.scrollHeight;
     }
+    updateSaveReloadButtonsState(tab);
     return;
   }
 
   const insp = tab && tab.inspection;
   const st = insp ? insp[key] : null;
   if (pathBar) {
-    pathBar.textContent = st ? st.path || `${st.expected_path} [Missing]` : 'No project selected.';
+    pathBar.textContent = st
+      ? `${st.path || `${st.expected_path} [Missing]`}${(tab && tab.previewTruncatedInfo) || ''}`
+      : 'No project selected.';
   }
   if (openActiveBtn) {
     openActiveBtn.disabled = !(st && st.found && st.path);
     openActiveBtn.dataset.filePath = (st && st.path) || '';
   }
-  if (contentEl) {
-    contentEl.textContent =
-      (tab && tab.previewContent) ||
-      'Select a Web project directory above to inspect configuration files.';
+  if (editorEl) {
+    editorEl.readOnly = !(tab && tab.previewEditable);
+    const hasLoaded =
+      tab && (tab.previewFilePath || tab.previewOriginalContent || tab.previewDirty);
+    const val = hasLoaded
+      ? tab.previewDraftContent
+      : 'Select a Web project directory above to inspect and edit configuration files.';
+    if (editorEl.value !== val) {
+      editorEl.value = val;
+    }
+    if (options.scrollToBottom) {
+      editorEl.scrollTop = editorEl.scrollHeight;
+    }
   }
+  updateSaveReloadButtonsState(tab);
+}
+
+async function switchPreviewKeyWithGuard(tab, key) {
+  if (!tab || !key) return;
+  if (tab.activePreviewKey === key && tab.previewFilePath) return;
+  if (tab.previewDirty && tab.activePreviewKey !== key) {
+    const ok = window.confirm(
+      'You have unsaved edits in the current file. Discard changes and switch?'
+    );
+    if (!ok) return;
+  }
+  await loadPreviewFileForTab(tab, key);
+}
+
+async function saveActivePreviewFile() {
+  const tab = getActiveTab();
+  if (!tab || !tab.previewEditable || !tab.previewFilePath) return;
+
+  const editorEl = document.getElementById('code-editor-textarea');
+  const content = editorEl ? editorEl.value : tab.previewDraftContent;
+  const saveBtn = document.getElementById('btn-save-active-file');
+
+  try {
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+    }
+    await invoke('save_text_file', { path: tab.previewFilePath, content });
+    tab.previewOriginalContent = content;
+    tab.previewDraftContent = content;
+    tab.previewContent = content;
+    tab.previewDirty = false;
+
+    const leaf = getFolderLeafName(tab.previewFilePath);
+    tab.footerStatus = `Saved ${leaf} (${formatCurrentTime()})`;
+    appendTabLog(tab, `Saved file directly: ${tab.previewFilePath}`);
+
+    const savedKey = tab.activePreviewKey;
+    if (tab.projectPath) {
+      const [inspection, dbInfo] = await Promise.all([
+        invoke('inspect_web_project', { projectPath: tab.projectPath }),
+        invoke('inspect_database_config', { projectPath: tab.projectPath }).catch(() => null),
+      ]);
+      tab.inspection = inspection;
+      tab.dbInfo = dbInfo;
+      syncUIToActiveTab();
+      if (savedKey === 'database_properties') {
+        if (dbInfo && dbInfo.found && dbInfo.effective_server) {
+          void autoTestDatabaseForTab(tab);
+        } else {
+          tab.dbConnStatus = 'failed';
+          tab.dbConnMessage =
+            (dbInfo && dbInfo.warning_message) ||
+            'database.properties incomplete — cannot test DB connection.';
+          renderFooterUI(tab);
+        }
+      } else if (savedKey === 'classpath_file') {
+        void detectJavaForTab(tab);
+      }
+    } else {
+      updateSaveReloadButtonsState(tab);
+      renderFooterUI(tab);
+    }
+  } catch (err) {
+    appendTabLog(tab, `Save Error: ${err}`);
+    showAlert('Save File Error', escapeHtml(String(err)), '[X]');
+  } finally {
+    if (saveBtn) {
+      saveBtn.textContent = 'Save';
+    }
+    updateSaveReloadButtonsState(tab);
+  }
+}
+
+async function reloadActivePreviewFile() {
+  const tab = getActiveTab();
+  if (!tab || !tab.activePreviewKey || tab.activePreviewKey === 'activity_log') return;
+  if (tab.previewDirty) {
+    const ok = window.confirm('Discard unsaved edits and reload from disk?');
+    if (!ok) return;
+  }
+  await loadPreviewFileForTab(tab, tab.activePreviewKey);
 }
 
 function syncUIToActiveTab() {
@@ -502,11 +765,37 @@ function syncUIToActiveTab() {
   }
 }
 
+async function detectJavaForTab(tab) {
+  try {
+    const info = await invoke('detect_java_env', {
+      projectPath: (tab && tab.projectPath) || null,
+    });
+    globalJavaInfo = info;
+    if (tab) tab.javaInfo = info;
+  } catch (err) {
+    console.error('detect_java_env error:', err);
+    const fallback = {
+      found: false,
+      summary_label: 'Not found',
+      raw_version_output: String(err),
+    };
+    globalJavaInfo = fallback;
+    if (tab) tab.javaInfo = fallback;
+  }
+  if (!tab || tab.id === activeTabId) {
+    renderFooterUI(tab || getActiveTab());
+  }
+}
+
 async function autoTestDatabaseForTab(tab) {
-  if (!tab || !tab.projectPath || !tab.dbInfo || !tab.dbInfo.found) {
+  if (!tab || !tab.projectPath || !tab.dbInfo || !tab.dbInfo.found || !tab.dbInfo.effective_server) {
     if (tab) {
-      tab.dbConnStatus = 'idle';
-      tab.dbConnMessage = '';
+      tab.dbConnStatus = tab.projectPath && tab.inspection && tab.inspection.is_valid_directory ? 'failed' : 'idle';
+      tab.dbConnMessage =
+        (tab.dbInfo && tab.dbInfo.warning_message) ||
+        (tab.dbConnStatus === 'failed'
+          ? 'database.properties missing or incomplete — cannot test DB connection.'
+          : '');
       if (tab.id === activeTabId) renderFooterUI(tab);
     }
     return null;
@@ -572,8 +861,17 @@ async function inspectWebProjectForTab(tab, rawPath) {
       syncUIToActiveTab();
       await loadPreviewFileForTab(tab, tab.activePreviewKey);
     }
-    if (dbInfo && dbInfo.found) {
-      void autoTestDatabaseForTab(tab);
+    void detectJavaForTab(tab);
+    if (inspection && inspection.is_valid_directory) {
+      if (dbInfo && dbInfo.found && dbInfo.effective_server) {
+        void autoTestDatabaseForTab(tab);
+      } else {
+        tab.dbConnStatus = 'failed';
+        tab.dbConnMessage =
+          (dbInfo && dbInfo.warning_message) ||
+          'database.properties missing or incomplete — cannot test DB connection.';
+        if (tab.id === activeTabId) renderFooterUI(tab);
+      }
     }
   } catch (err) {
     tab.footerStatus = 'Error';
@@ -686,7 +984,10 @@ async function applyAutoConfigForActiveTab() {
       portal_domain: (document.getElementById('input-sso-domain')?.value || '').trim() || null,
       tomcat_root: (document.getElementById('input-tomcat-root')?.value || '').trim() || null,
       tomcat_runtime_name: (document.getElementById('input-tomcat-runtime')?.value || '').trim() || null,
-      property_dir: (document.getElementById('input-property-dir')?.value || '').trim() || null,
+      log_dir: (document.getElementById('input-log-dir')?.value || '').trim() || null,
+      property_dir: (document.getElementById('input-webxml-property-dir')?.value || '').trim() || null,
+      propertie_location_dir: (document.getElementById('input-proploc-path')?.value || '').trim() || null,
+      sync_web_lib_jars: !!document.getElementById('chk-sync-web-libs')?.checked,
     };
 
     const res = await invoke('run_web_auto_config', { req });
@@ -699,8 +1000,15 @@ async function applyAutoConfigForActiveTab() {
 
     syncUIToActiveTab();
     await loadPreviewFileForTab(tab, tab.activePreviewKey);
-    if (dbInfo && dbInfo.found) {
+    void detectJavaForTab(tab);
+    if (dbInfo && dbInfo.found && dbInfo.effective_server) {
       void autoTestDatabaseForTab(tab);
+    } else {
+      tab.dbConnStatus = 'failed';
+      tab.dbConnMessage =
+        (dbInfo && dbInfo.warning_message) ||
+        'database.properties missing or incomplete — cannot test DB connection.';
+      renderFooterUI(tab);
     }
 
     showAlert(
@@ -780,6 +1088,636 @@ function renderDatabaseModal(info, tab) {
   }
 }
 
+function renderJavaModal(info) {
+  const statusEl = document.getElementById('modal-java-status');
+  const verEl = document.getElementById('modal-java-version');
+  const exeEl = document.getElementById('modal-java-exe');
+  const homeEl = document.getElementById('modal-java-home');
+  const homeVerEl = document.getElementById('modal-java-home-ver');
+  const cpJreEl = document.getElementById('modal-java-cp-jre');
+  const rawEl = document.getElementById('modal-java-raw');
+
+  if (statusEl) {
+    statusEl.innerHTML =
+      info && info.found
+        ? '<span class="badge badge-green">DETECTED</span>'
+        : '<span class="badge badge-red">NOT FOUND</span>';
+  }
+  if (verEl) verEl.textContent = (info && info.path_version) || '-';
+  if (exeEl) exeEl.textContent = (info && info.java_exe) || '-';
+  if (homeEl) homeEl.textContent = (info && info.java_home) || '(not set)';
+  if (homeVerEl) homeVerEl.textContent = (info && info.java_home_version) || '-';
+  if (cpJreEl) cpJreEl.textContent = (info && info.classpath_jre) || '-';
+  if (rawEl) {
+    if (info && info.raw_version_output) {
+      rawEl.style.display = 'block';
+      rawEl.textContent = info.raw_version_output;
+    } else {
+      rawEl.style.display = 'none';
+    }
+  }
+}
+
+function renderTomcatModal(info, noticeText = '') {
+  lastTomcatInspection = info || null;
+  const emptyBox = document.getElementById('modal-tomcat-empty-box');
+  const emptyMsg = document.getElementById('modal-tomcat-empty-msg');
+  const detailsWrap = document.getElementById('modal-tomcat-details');
+  const noticeEl = document.getElementById('modal-tomcat-notice');
+  const statusEl = document.getElementById('modal-tomcat-status');
+  const pathEl = document.getElementById('modal-tomcat-path');
+  const serverSummaryEl = document.getElementById('modal-tomcat-server-summary');
+  const urlEl = document.getElementById('modal-tomcat-url');
+  const mgrLink = document.getElementById('link-tomcat-manager');
+  const hostMgrLink = document.getElementById('link-tomcat-host-manager');
+  const projCtxEl = document.getElementById('modal-tomcat-project-ctx');
+  const ssoRuleEl = document.getElementById('modal-tomcat-sso-rule');
+  const rolesEl = document.getElementById('modal-tomcat-roles');
+  const usersBody = document.getElementById('modal-tomcat-users-body');
+  const activateUsersBtn = document.getElementById('modal-btn-activate-tc-users');
+  const togglePwdBtn = document.getElementById('modal-btn-toggle-tc-pwd');
+  const ctxCountBadge = document.getElementById('modal-tomcat-ctx-count');
+  const ctxBody = document.getElementById('modal-tomcat-contexts-body');
+  const runModalBtn = document.getElementById('modal-btn-run-tomcat');
+  const openServerBtn = document.getElementById('modal-btn-open-server-xml');
+  const openUsersBtn = document.getElementById('modal-btn-open-tomcat-users');
+
+  const isValid = !!(info && info.path_selected && info.valid_tomcat_dir);
+  if (runModalBtn) runModalBtn.disabled = !isValid;
+  if (openServerBtn) {
+    openServerBtn.disabled = !(info && info.server_xml_path);
+    openServerBtn.dataset.filePath = (info && info.server_xml_path) || '';
+  }
+  if (openUsersBtn) {
+    openUsersBtn.disabled = !(info && info.tomcat_users_path);
+    openUsersBtn.dataset.filePath = (info && info.tomcat_users_path) || '';
+  }
+
+  if (!isValid) {
+    if (emptyBox) emptyBox.style.display = 'flex';
+    if (detailsWrap) detailsWrap.style.display = 'none';
+    if (noticeEl) noticeEl.style.display = 'none';
+    if (emptyMsg) {
+      emptyMsg.textContent =
+        (info && info.error_message) ||
+        'No Apache Tomcat folder has been selected yet. Please select your local Tomcat directory to inspect users, roles, URL, contexts, and SSO mapping.';
+    }
+    return;
+  }
+
+  if (emptyBox) emptyBox.style.display = 'none';
+  if (detailsWrap) detailsWrap.style.display = 'flex';
+  if (noticeEl) {
+    if (noticeText) {
+      noticeEl.style.display = 'block';
+      noticeEl.textContent = noticeText;
+    } else {
+      noticeEl.style.display = 'none';
+      noticeEl.textContent = '';
+    }
+  }
+
+  if (statusEl) {
+    statusEl.innerHTML = `<span class="badge badge-green">DETECTED</span> <span class="text-mono">${escapeHtml(info.runtime_name || 'Apache Tomcat')}</span>`;
+  }
+  if (pathEl) {
+    pathEl.textContent = info.tomcat_path || '-';
+  }
+  if (serverSummaryEl) {
+    const proto = info.http_protocol || 'HTTP/1.1';
+    const port = info.http_port || '-';
+    const redir = info.https_redirect_port || '-';
+    const host = info.host_name || 'localhost';
+    serverSummaryEl.innerHTML = [
+      `<span class="tomcat-chip"><b>${escapeHtml(proto)}:</b> ${escapeHtml(port)}</span>`,
+      `<span class="tomcat-chip"><b>HTTPS redirect:</b> ${escapeHtml(redir)}</span>`,
+      `<span class="tomcat-chip"><b>Host name:</b> ${escapeHtml(host)}</span>`,
+    ].join('');
+  }
+  if (urlEl) {
+    const connList = (info.connectors || []).map((c) => `${c.url} (${c.protocol})`).join(' | ');
+    urlEl.textContent = info.configured_url || 'No HTTP/HTTPS connector found in server.xml';
+    urlEl.title = connList || urlEl.textContent;
+  }
+
+  const updateAdminLink = (el, url, fallbackLabel) => {
+    if (!el) return;
+    if (url) {
+      el.dataset.url = url;
+      el.href = url;
+      el.textContent = url;
+      el.classList.remove('is-disabled');
+      el.title = `Open ${url} in browser`;
+    } else {
+      el.dataset.url = '';
+      el.href = '#';
+      el.textContent = fallbackLabel;
+      el.classList.add('is-disabled');
+      el.title = 'Unavailable';
+    }
+  };
+  updateAdminLink(mgrLink, info.manager_url, 'Manager App (unavailable)');
+  updateAdminLink(hostMgrLink, info.host_manager_url, 'Host Manager (unavailable)');
+
+  if (projCtxEl) {
+    if (info.project_loaded_in_context) {
+      const ctxUrl = info.project_context_url || info.matched_context_path || '/';
+      const src = info.matched_context_source || '-';
+      projCtxEl.innerHTML = `<span class="badge badge-green">LOADED</span> <span class="text-mono">${escapeHtml(ctxUrl)}</span> <span class="sso-rule-detail">Source: ${escapeHtml(src)}${info.matched_context_doc_base ? ` | docBase: ${escapeHtml(info.matched_context_doc_base)}` : ''}</span>`;
+    } else {
+      projCtxEl.innerHTML = `<span class="badge badge-red">NOT LOADED</span> <span class="sso-rule-detail">Current project is not mapped in server.xml, conf/Catalina/${escapeHtml(info.host_name || 'localhost')}/, or ${escapeHtml(info.app_base || 'webapps')}.</span>`;
+    }
+  }
+
+  if (ssoRuleEl) {
+    const badgeClass =
+      info.sso_mapping_status === 'OK'
+        ? 'badge-green'
+        : info.sso_mapping_status === 'MISMATCH'
+          ? 'badge-red'
+          : 'badge-yellow';
+    const badgeLabel =
+      info.sso_mapping_status === 'OK'
+        ? 'IP MATCHED'
+        : info.sso_mapping_status === 'MISMATCH'
+          ? 'IP MISMATCH'
+          : 'NOT CONFIGURED';
+    ssoRuleEl.innerHTML = `<span class="badge ${badgeClass}">${badgeLabel}</span> <div class="sso-rule-detail text-mono">${escapeHtml(info.sso_mapping_detail || '-')}</div>`;
+  }
+
+  const roles = info.roles || [];
+  if (rolesEl) {
+    rolesEl.innerHTML =
+      roles.length > 0
+        ? roles.map((r) => `<span class="badge badge-gray">${escapeHtml(r)}</span>`).join('')
+        : '<span class="text-mono">(No active roles in tomcat-users.xml)</span>';
+  }
+
+  const users = info.users || [];
+  if (activateUsersBtn) {
+    const needsActivate = users.length === 0 || roles.length === 0;
+    activateUsersBtn.style.display = needsActivate ? 'inline-block' : 'none';
+    activateUsersBtn.title = info.has_commented_users_or_roles
+      ? `Uncomment ${info.commented_roles_count || 0} role(s) and ${info.commented_users_count || 0} user(s) in tomcat-users.xml`
+      : 'Enable default manager-gui / admin-gui roles and admin user in tomcat-users.xml';
+  }
+  if (togglePwdBtn) {
+    togglePwdBtn.style.display = users.length > 0 ? 'inline-block' : 'none';
+    togglePwdBtn.textContent = tomcatPasswordVisible ? 'Hide Passwords' : 'Show Passwords';
+  }
+  if (usersBody) {
+    if (users.length === 0) {
+      usersBody.innerHTML = '<tr><td colspan="3">(No active users in conf/tomcat-users.xml)</td></tr>';
+    } else {
+      usersBody.innerHTML = users
+        .map((u) => {
+          const pwd = u.password
+            ? tomcatPasswordVisible
+              ? u.password
+              : '*'.repeat(Math.min(Math.max(u.password.length, 6), 12))
+            : '(empty)';
+          const rStr = (u.roles || []).join(', ') || '-';
+          return `<tr><td class="text-mono">${escapeHtml(u.username)}</td><td class="text-mono">${escapeHtml(pwd)}</td><td class="text-mono">${escapeHtml(rStr)}</td></tr>`;
+        })
+        .join('');
+    }
+  }
+
+  const contexts = info.contexts || [];
+  if (ctxCountBadge) {
+    ctxCountBadge.textContent = String(contexts.length);
+    ctxCountBadge.className = `badge ${info.project_loaded_in_context ? 'badge-green' : 'badge-gray'}`;
+  }
+  if (ctxBody) {
+    if (contexts.length === 0) {
+      ctxBody.innerHTML = '<tr><td colspan="3">(No Context entries found)</td></tr>';
+    } else {
+      ctxBody.innerHTML = contexts
+        .map((c) => {
+          const cls = c.matches_project ? ' class="tomcat-row-matched"' : '';
+          return `<tr${cls}><td class="text-mono">${escapeHtml(c.path)}</td><td class="text-mono">${escapeHtml(c.source)}</td><td class="text-mono">${escapeHtml(c.doc_base || '-')}</td></tr>`;
+        })
+        .join('');
+    }
+  }
+}
+
+async function refreshTomcatModal(explicitTomcatPath = null, allowAutoActivate = false) {
+  const tab = getActiveTab();
+  const tcPath =
+    explicitTomcatPath ||
+    (document.getElementById('input-tomcat-root') &&
+      document.getElementById('input-tomcat-root').value.trim()) ||
+    (tab && tab.inspection && tab.inspection.detected_tomcat_path) ||
+    null;
+
+  try {
+    let info = await invoke('inspect_tomcat_config', {
+      tomcatPath: tcPath || null,
+      projectPath: (tab && tab.projectPath) || null,
+    });
+    let notice = '';
+    if (
+      allowAutoActivate &&
+      info &&
+      info.valid_tomcat_dir &&
+      info.tomcat_path &&
+      (info.users || []).length === 0 &&
+      (info.roles || []).length === 0 &&
+      info.has_commented_users_or_roles
+    ) {
+      try {
+        notice = await invoke('activate_tomcat_users', { tomcatPath: info.tomcat_path });
+        info = await invoke('inspect_tomcat_config', {
+          tomcatPath: info.tomcat_path,
+          projectPath: (tab && tab.projectPath) || null,
+        });
+        if (tab) appendTabLog(tab, notice);
+      } catch (actErr) {
+        notice = `Could not auto-activate tomcat-users.xml: ${actErr}`;
+      }
+    }
+    renderTomcatModal(info, notice);
+  } catch (err) {
+    renderTomcatModal({
+      path_selected: false,
+      valid_tomcat_dir: false,
+      error_message: `Failed to inspect Tomcat: ${err}`,
+    });
+  }
+}
+
+async function openTomcatModal() {
+  tomcatPasswordVisible = false;
+  await refreshTomcatModal(null, true);
+  const modal = document.getElementById('modal-tomcat');
+  if (modal) modal.style.display = 'flex';
+}
+
+function getCurrentTomcatPathForAction() {
+  const tab = getActiveTab();
+  return (
+    (document.getElementById('input-tomcat-root') &&
+      document.getElementById('input-tomcat-root').value.trim()) ||
+    (tab && tab.inspection && tab.inspection.detected_tomcat_path) ||
+    (lastTomcatInspection && lastTomcatInspection.tomcat_path) ||
+    null
+  );
+}
+
+function setCmdPanelVisible(visible) {
+  cmdPanelVisible = !!visible;
+  const panel = document.getElementById('tomcat-cmd-panel');
+  const resizer = document.getElementById('cmd-panel-resizer');
+  const toggleBtn = document.getElementById('btn-toggle-cmd');
+  if (panel) panel.style.display = cmdPanelVisible ? 'flex' : 'none';
+  if (resizer) resizer.style.display = cmdPanelVisible ? 'block' : 'none';
+  if (toggleBtn) {
+    toggleBtn.textContent = cmdPanelVisible ? 'Hide CMD' : 'Show CMD';
+    toggleBtn.classList.toggle('btn-cmd-open', cmdPanelVisible);
+  }
+  if (cmdPanelVisible) {
+    const outEl = document.getElementById('tomcat-cmd-output');
+    if (outEl) outEl.scrollTop = outEl.scrollHeight;
+  }
+}
+
+function renderCmdOutput() {
+  const outEl = document.getElementById('tomcat-cmd-output');
+  if (!outEl) return;
+  const nearBottom = outEl.scrollHeight - outEl.scrollTop - outEl.clientHeight < 40;
+  outEl.textContent =
+    cmdLogLines.length > 0
+      ? cmdLogLines.join('\n')
+      : 'Tomcat CMD is ready. Click "Run Tomcat" to start in background.';
+  if (nearBottom || cmdPanelVisible) {
+    outEl.scrollTop = outEl.scrollHeight;
+  }
+}
+
+function appendCmdLogLine(line) {
+  cmdLogLines.push(String(line ?? ''));
+  if (cmdLogLines.length > MAX_CMD_LINES_UI) {
+    cmdLogLines = cmdLogLines.slice(cmdLogLines.length - MAX_CMD_LINES_UI);
+  }
+  renderCmdOutput();
+}
+
+function updateTomcatCmdUI(status) {
+  if (!status) return;
+  tomcatRunningState = {
+    running: !!status.running,
+    pid: status.pid || null,
+    url: status.url || null,
+    tomcat_path: status.tomcat_path || null,
+  };
+  if (Array.isArray(status.logs)) {
+    cmdLogLines = status.logs.slice(-MAX_CMD_LINES_UI);
+    renderCmdOutput();
+  }
+
+  const running = tomcatRunningState.running;
+  const badge = document.getElementById('cmd-status-badge');
+  const hint = document.getElementById('cmd-url-hint');
+  const startStopBtn = document.getElementById('btn-cmd-start-stop');
+  const toolbarRunBtn = document.getElementById('btn-run-tomcat');
+  const modalRunBtn = document.getElementById('modal-btn-run-tomcat');
+
+  if (badge) {
+    setStatusBadge(
+      badge,
+      running ? `RUNNING (PID ${tomcatRunningState.pid || '?'})` : 'STOPPED',
+      running ? 'badge-green' : 'badge-gray'
+    );
+  }
+  if (hint) {
+    hint.textContent = tomcatRunningState.url ? `URL: ${tomcatRunningState.url}` : '';
+  }
+  if (startStopBtn) {
+    startStopBtn.textContent = running ? 'Stop' : 'Run';
+  }
+  if (toolbarRunBtn) {
+    toolbarRunBtn.textContent = running ? 'Stop Tomcat' : 'Run Tomcat';
+    toolbarRunBtn.classList.toggle('btn-tomcat-running', running);
+  }
+  if (modalRunBtn) {
+    modalRunBtn.textContent = running ? 'Stop Tomcat' : 'Run Tomcat';
+    modalRunBtn.classList.toggle('btn-tomcat-running', running);
+  }
+}
+
+async function handleRunTomcat(fromModal = false) {
+  const tab = getActiveTab();
+  const tcPath = getCurrentTomcatPathForAction();
+  const btn = document.getElementById(fromModal ? 'modal-btn-run-tomcat' : 'btn-run-tomcat');
+  const cmdBtn = document.getElementById('btn-cmd-start-stop');
+  const wasRunning = !!tomcatRunningState.running;
+
+  try {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = wasRunning ? 'Stopping...' : 'Starting...';
+    }
+    if (cmdBtn) cmdBtn.disabled = true;
+
+    let status;
+    if (wasRunning) {
+      status = await invoke('stop_tomcat');
+    } else {
+      setCmdPanelVisible(true);
+      status = await invoke('run_tomcat', { tomcatPath: tcPath || null });
+    }
+    updateTomcatCmdUI(status);
+
+    const msg = (status && status.message) || (wasRunning ? 'Tomcat stopped.' : 'Tomcat started.');
+    if (tab) {
+      tab.footerStatus = msg;
+      appendTabLog(tab, msg);
+      renderFooterUI(tab);
+    }
+    if (fromModal) {
+      await refreshTomcatModal(tcPath, false);
+      const noticeEl = document.getElementById('modal-tomcat-notice');
+      if (noticeEl) {
+        noticeEl.style.display = 'block';
+        noticeEl.textContent = msg;
+      }
+    }
+  } catch (err) {
+    setCmdPanelVisible(true);
+    if (tab) appendTabLog(tab, `Tomcat CMD Error: ${err}`);
+    showAlert('Tomcat Error', escapeHtml(String(err)), '[X]');
+  } finally {
+    if (btn) btn.disabled = false;
+    if (cmdBtn) cmdBtn.disabled = false;
+    updateTomcatCmdUI(tomcatRunningState);
+  }
+}
+
+function formatPreviewUrlForIp(scheme, ip, port) {
+  const cleanIp = (ip || '').trim();
+  if (!cleanIp) return '-';
+  const s = scheme === 'https' ? 'https' : 'http';
+  const p = String(port || '').trim();
+  if (!p || (s === 'http' && p === '80') || (s === 'https' && p === '443')) {
+    return `${s}://${cleanIp}`;
+  }
+  return `${s}://${cleanIp}:${p}`;
+}
+
+function renderPublicIpModalPreview(preview, targetIpOverride = null) {
+  if (!preview) return;
+  lastPublicIpPreview = preview;
+
+  const targetInput = document.getElementById('modal-pubip-target');
+  const chipsWrap = document.getElementById('modal-pubip-chips');
+  const activeTarget =
+    (targetIpOverride !== null
+      ? targetIpOverride
+      : targetInput && targetInput.value.trim()) ||
+    preview.detected_ip ||
+    '';
+
+  if (targetInput && targetIpOverride !== null) {
+    targetInput.value = activeTarget;
+  }
+
+  if (chipsWrap) {
+    const ips = preview.available_ips || [];
+    chipsWrap.innerHTML = ips
+      .map((ip) => {
+        const cls = ip === activeTarget ? ' is-active' : '';
+        return `<button type="button" class="win95-btn btn-xs pubip-chip-btn${cls}" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`;
+      })
+      .join('');
+  }
+
+  const newUrl = formatPreviewUrlForIp(preview.http_scheme, activeTarget, preview.http_port);
+
+  const setOldNewPair = (oldId, newId, oldVal, newVal, available = true) => {
+    const oldEl = document.getElementById(oldId);
+    const newEl = document.getElementById(newId);
+    if (!available) {
+      if (oldEl) {
+        oldEl.textContent = '(Not found)';
+        oldEl.className = 'text-mono pubip-same-val';
+      }
+      if (newEl) {
+        newEl.textContent = '(Not changed)';
+        newEl.className = 'text-mono pubip-same-val';
+      }
+      return;
+    }
+    const same =
+      String(oldVal || '').trim().toLowerCase() === String(newVal || '').trim().toLowerCase();
+    if (oldEl) {
+      oldEl.textContent = oldVal || '(empty)';
+      oldEl.className = `text-mono ${same ? 'pubip-same-val' : 'pubip-old-val'}`;
+    }
+    if (newEl) {
+      newEl.textContent = newVal || '-';
+      newEl.className = `text-mono ${same ? 'pubip-same-val' : 'pubip-new-val'}`;
+    }
+  };
+
+  setOldNewPair(
+    'pubip-old-tc-host',
+    'pubip-new-tc-host',
+    preview.tomcat_old_host,
+    activeTarget,
+    !!preview.tomcat_found
+  );
+  setOldNewPair(
+    'pubip-old-tc-url',
+    'pubip-new-tc-url',
+    preview.tomcat_old_url,
+    newUrl,
+    !!preview.tomcat_found
+  );
+  setOldNewPair(
+    'pubip-old-sso-ip',
+    'pubip-new-sso-ip',
+    preview.sso_old_ip,
+    activeTarget,
+    !!preview.sso_found
+  );
+  setOldNewPair(
+    'pubip-old-sso-domain',
+    'pubip-new-sso-domain',
+    preview.sso_old_domain,
+    newUrl,
+    !!preview.sso_found
+  );
+}
+
+function setPublicIpModalLoading(isLoading, text = '') {
+  const bar = document.getElementById('modal-pubip-loading');
+  const txt = document.getElementById('modal-pubip-loading-text');
+  const applyBtn = document.getElementById('modal-btn-apply-pubip');
+  const redetectBtn = document.getElementById('modal-btn-redetect-pubip');
+  const targetInput = document.getElementById('modal-pubip-target');
+
+  if (bar) bar.style.display = isLoading ? 'flex' : 'none';
+  if (txt && text) txt.textContent = text;
+  if (applyBtn) applyBtn.disabled = !!isLoading;
+  if (redetectBtn) redetectBtn.disabled = !!isLoading;
+  if (targetInput) targetInput.disabled = !!isLoading;
+  document.querySelectorAll('#modal-pubip-chips .pubip-chip-btn').forEach((b) => {
+    b.disabled = !!isLoading;
+  });
+}
+
+async function openPublicIpModal(resetResult = true) {
+  const tab = getActiveTab();
+  const tcPath = getCurrentTomcatPathForAction();
+  const modal = document.getElementById('modal-public-ip');
+  const resultEl = document.getElementById('modal-pubip-result');
+  if (resetResult && resultEl) {
+    resultEl.style.display = 'none';
+    resultEl.textContent = '';
+  }
+
+  // Show modal immediately so user sees instant feedback + loading bar
+  if (modal) modal.style.display = 'flex';
+  if (!lastPublicIpPreview) {
+    const targetInput = document.getElementById('modal-pubip-target');
+    if (targetInput) targetInput.value = '';
+    ['pubip-old-tc-host', 'pubip-new-tc-host', 'pubip-old-tc-url', 'pubip-new-tc-url', 'pubip-old-sso-ip', 'pubip-new-sso-ip', 'pubip-old-sso-domain', 'pubip-new-sso-domain'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.textContent = 'Detecting...';
+        el.className = 'text-mono pubip-same-val';
+      }
+    });
+  }
+  setPublicIpModalLoading(true, 'Detecting machine IP & inspecting Tomcat / SSO configs...');
+
+  try {
+    const preview = await invoke('preview_public_ip', {
+      projectPath: (tab && tab.projectPath) || null,
+      tomcatPath: tcPath || null,
+    });
+    renderPublicIpModalPreview(preview, preview.detected_ip);
+  } catch (err) {
+    if (resultEl) {
+      resultEl.style.display = 'block';
+      resultEl.innerHTML = `<span class="badge badge-red">ERROR</span> ${escapeHtml(String(err))}`;
+    } else {
+      showAlert('Public IP Error', escapeHtml(String(err)), '[X]');
+    }
+  } finally {
+    setPublicIpModalLoading(false);
+  }
+}
+
+async function applyPublicIpFromModal() {
+  const tab = getActiveTab();
+  const tcPath = getCurrentTomcatPathForAction();
+  const targetInput = document.getElementById('modal-pubip-target');
+  const targetIp = targetInput ? targetInput.value.trim() : '';
+  if (!targetIp) {
+    showAlert('Public IP', 'Please enter or select a Target IP / Host.', '[!]');
+    return;
+  }
+
+  const applyBtn = document.getElementById('modal-btn-apply-pubip');
+  const resultEl = document.getElementById('modal-pubip-result');
+  setPublicIpModalLoading(true, `Applying Public IP (${targetIp}) & refreshing configs...`);
+  try {
+    if (applyBtn) {
+      applyBtn.textContent = 'Applying...';
+    }
+    const res = await invoke('apply_public_ip', {
+      projectPath: (tab && tab.projectPath) || null,
+      tomcatPath: tcPath || null,
+      targetIp,
+    });
+
+    const ssoDomEl = document.getElementById('input-sso-domain');
+    if (ssoDomEl && res && res.target_url) {
+      ssoDomEl.value = res.target_url;
+    }
+    if (tab) {
+      tab.footerStatus = `Public IP -> ${res.ip} (${formatCurrentTime()})`;
+      appendTabLog(tab, res.message || `Applied Public IP ${res.ip}`);
+      if (tab.projectPath) {
+        await inspectWebProjectForTab(tab, tab.projectPath);
+      } else {
+        renderFooterUI(tab);
+      }
+    }
+    const tcModal = document.getElementById('modal-tomcat');
+    if (tcModal && tcModal.style.display === 'flex') {
+      await refreshTomcatModal(tcPath, false);
+    }
+
+    const updatedPreview = await invoke('preview_public_ip', {
+      projectPath: (tab && tab.projectPath) || null,
+      tomcatPath: tcPath || null,
+    }).catch(() => null);
+    if (updatedPreview) {
+      renderPublicIpModalPreview(updatedPreview, res.ip);
+    }
+    if (resultEl) {
+      resultEl.style.display = 'block';
+      resultEl.innerHTML = `<span class="badge badge-green">APPLIED</span> ${escapeHtml(
+        res.message || `Updated to ${res.target_url}`
+      ).replace(/\n/g, '<br>')}`;
+    }
+  } catch (err) {
+    if (tab) appendTabLog(tab, `Public IP Error: ${err}`);
+    if (resultEl) {
+      resultEl.style.display = 'block';
+      resultEl.innerHTML = `<span class="badge badge-red">ERROR</span> ${escapeHtml(String(err))}`;
+    }
+  } finally {
+    if (applyBtn) {
+      applyBtn.textContent = 'Apply IP';
+    }
+    setPublicIpModalLoading(false);
+  }
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
   const initialTab = createTabState('');
   projectTabs = [initialTab];
@@ -829,6 +1767,84 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.getElementById('btn-auto-config').addEventListener('click', applyAutoConfigForActiveTab);
+  document.getElementById('btn-run-tomcat').addEventListener('click', () => {
+    void handleRunTomcat(false);
+  });
+  document.getElementById('btn-public-ip').addEventListener('click', () => {
+    void openPublicIpModal(true);
+  });
+  document.getElementById('btn-toggle-cmd').addEventListener('click', () => {
+    setCmdPanelVisible(!cmdPanelVisible);
+  });
+  document.getElementById('btn-cmd-hide').addEventListener('click', () => {
+    setCmdPanelVisible(false);
+  });
+  document.getElementById('btn-cmd-start-stop').addEventListener('click', () => {
+    void handleRunTomcat(false);
+  });
+  document.getElementById('btn-cmd-clear').addEventListener('click', async () => {
+    cmdLogLines = [];
+    renderCmdOutput();
+    await invoke('clear_tomcat_cmd_logs').catch(() => {});
+  });
+
+  // CMD panel vertical drag resizer
+  const cmdResizer = document.getElementById('cmd-panel-resizer');
+  const cmdPanel = document.getElementById('tomcat-cmd-panel');
+  if (cmdResizer && cmdPanel) {
+    cmdResizer.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = cmdPanel.getBoundingClientRect().height;
+      cmdResizer.classList.add('dragging');
+      const onMove = (ev) => {
+        const delta = startY - ev.clientY;
+        const nextH = Math.max(110, Math.min(window.innerHeight * 0.55, startH + delta));
+        cmdPanel.style.height = `${nextH}px`;
+      };
+      const onUp = () => {
+        cmdResizer.classList.remove('dragging');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  }
+
+  // Public IP Modal handlers
+  const closePublicIpModal = () => {
+    document.getElementById('modal-public-ip').style.display = 'none';
+  };
+  document.getElementById('btn-close-modal-pubip').addEventListener('click', closePublicIpModal);
+  document.getElementById('modal-btn-close-pubip').addEventListener('click', closePublicIpModal);
+  document.getElementById('modal-btn-apply-pubip').addEventListener('click', () => {
+    void applyPublicIpFromModal();
+  });
+  document.getElementById('modal-btn-redetect-pubip').addEventListener('click', () => {
+    void openPublicIpModal(false);
+  });
+  document.getElementById('modal-pubip-target').addEventListener('input', (e) => {
+    if (lastPublicIpPreview) {
+      renderPublicIpModalPreview(lastPublicIpPreview, e.target.value);
+    }
+  });
+  document.getElementById('modal-pubip-chips').addEventListener('click', (e) => {
+    const chip = e.target.closest ? e.target.closest('.pubip-chip-btn') : null;
+    if (!chip || !chip.dataset.ip || !lastPublicIpPreview) return;
+    renderPublicIpModalPreview(lastPublicIpPreview, chip.dataset.ip);
+  });
+
+  // Subscribe to live Tomcat CMD events and sync initial state
+  void listen('tomcat-cmd-log', (event) => {
+    appendCmdLogLine(event && event.payload !== undefined ? event.payload : '');
+  });
+  void listen('tomcat-cmd-status', (event) => {
+    if (event && event.payload) updateTomcatCmdUI(event.payload);
+  });
+  void invoke('get_tomcat_cmd_state')
+    .then((st) => updateTomcatCmdUI(st))
+    .catch(() => {});
   document.getElementById('btn-rescan-project').addEventListener('click', async () => {
     const tab = getActiveTab();
     if (tab && tab.projectPath) await inspectWebProjectForTab(tab, tab.projectPath);
@@ -850,29 +1866,176 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  const pickTomcatFolder = async () => {
+  const pickTomcatFolder = async (refreshModalAfter = false) => {
     const folder = await invoke('pick_folder');
     if (!folder) return;
     const clean = String(folder).trim().replace(/\\/g, '/').replace(/\/+$/, '');
     document.getElementById('input-tomcat-root').value = clean;
     const m = clean.toLowerCase().match(/tomcat[^\d]*(\d+)(?:\.(\d+))?/);
-    if (m) {
-      document.getElementById('input-tomcat-runtime').value = `Apache Tomcat v${m[1]}.${m[2] || '0'}`;
-    }
+    const derivedRuntime = m
+      ? `Apache Tomcat v${m[1]}.${m[2] || '0'}`
+      : (document.getElementById('input-tomcat-runtime')?.value || 'Apache Tomcat v11.0').trim();
+    document.getElementById('input-tomcat-runtime').value = derivedRuntime;
     const tab = getActiveTab();
     if (tab && tab.inspection) {
       tab.inspection.detected_tomcat_path = clean;
     }
+    await invoke('save_web_defaults', {
+      tomcatRoot: clean,
+      tomcatRuntimeName: derivedRuntime,
+    }).catch(() => {});
     renderFooterUI(tab);
+    if (tab && tab.projectPath) {
+      await inspectWebProjectForTab(tab, tab.projectPath);
+    }
+    const modal = document.getElementById('modal-tomcat');
+    if (refreshModalAfter || (modal && modal.style.display === 'flex')) {
+      await refreshTomcatModal(clean, true);
+    }
   };
-  document.getElementById('btn-browse-tomcat').addEventListener('click', pickTomcatFolder);
-  document.getElementById('footer-tomcat-btn').addEventListener('click', pickTomcatFolder);
+  document.getElementById('btn-browse-tomcat').addEventListener('click', () => {
+    void pickTomcatFolder(false);
+  });
+  document.getElementById('footer-tomcat-btn').addEventListener('click', () => {
+    void openTomcatModal();
+  });
 
-  document.getElementById('preview-tabs-bar').addEventListener('click', async (e) => {
-    const btn = e.target.closest ? e.target.closest('.preview-tab') : e.target;
-    if (!btn || !btn.dataset || !btn.dataset.key) return;
+  // Tomcat Modal handlers
+  const closeTomcatModal = () => {
+    document.getElementById('modal-tomcat').style.display = 'none';
+  };
+  document.getElementById('btn-close-modal-tomcat').addEventListener('click', closeTomcatModal);
+  document.getElementById('modal-btn-close-tomcat').addEventListener('click', closeTomcatModal);
+  document.getElementById('modal-btn-pick-tomcat-empty').addEventListener('click', () => {
+    void pickTomcatFolder(true);
+  });
+  document.getElementById('modal-btn-browse-tomcat-inline').addEventListener('click', () => {
+    void pickTomcatFolder(true);
+  });
+  document.getElementById('modal-btn-browse-tomcat').addEventListener('click', () => {
+    void pickTomcatFolder(true);
+  });
+  document.getElementById('modal-btn-rescan-tomcat').addEventListener('click', () => {
+    void refreshTomcatModal(null, false);
+  });
+  document.getElementById('modal-btn-run-tomcat').addEventListener('click', () => {
+    void handleRunTomcat(true);
+  });
+  document.getElementById('modal-btn-activate-tc-users').addEventListener('click', async () => {
+    if (!lastTomcatInspection || !lastTomcatInspection.tomcat_path) return;
+    try {
+      const msg = await invoke('activate_tomcat_users', {
+        tomcatPath: lastTomcatInspection.tomcat_path,
+      });
+      await refreshTomcatModal(lastTomcatInspection.tomcat_path, false);
+      const noticeEl = document.getElementById('modal-tomcat-notice');
+      if (noticeEl) {
+        noticeEl.style.display = 'block';
+        noticeEl.textContent = msg;
+      }
+    } catch (err) {
+      showAlert('Activate Users/Roles Error', escapeHtml(String(err)), '[X]');
+    }
+  });
+  ['link-tomcat-manager', 'link-tomcat-host-manager'].forEach((id) => {
+    const link = document.getElementById(id);
+    if (link) {
+      link.addEventListener('click', async (e) => {
+        e.preventDefault();
+        if (link.dataset.url) {
+          await invoke('open_url_in_browser', { url: link.dataset.url }).catch((err) => {
+            showAlert('Open Browser Error', escapeHtml(String(err)), '[X]');
+          });
+        }
+      });
+    }
+  });
+  document.getElementById('modal-btn-toggle-tc-pwd').addEventListener('click', () => {
+    tomcatPasswordVisible = !tomcatPasswordVisible;
+    if (lastTomcatInspection) renderTomcatModal(lastTomcatInspection);
+  });
+  document.getElementById('modal-btn-open-server-xml').addEventListener('click', async () => {
+    const btn = document.getElementById('modal-btn-open-server-xml');
+    if (btn && btn.dataset.filePath) {
+      await invoke('open_file_in_text_editor', { path: btn.dataset.filePath });
+    }
+  });
+  document.getElementById('modal-btn-open-tomcat-users').addEventListener('click', async () => {
+    const btn = document.getElementById('modal-btn-open-tomcat-users');
+    if (btn && btn.dataset.filePath) {
+      await invoke('open_file_in_text_editor', { path: btn.dataset.filePath });
+    }
+  });
+
+  document.getElementById('btn-open-stc-applog').addEventListener('click', () => {
     const tab = getActiveTab();
-    if (tab) await loadPreviewFileForTab(tab, btn.dataset.key);
+    if (!tab) return;
+    if (tab.activePreviewKey === 'stclib_app_log') {
+      void loadPreviewFileForTab(tab, 'stclib_app_log');
+    } else {
+      void switchPreviewKeyWithGuard(tab, 'stclib_app_log');
+    }
+  });
+
+  // Clicking or focusing any Auto Config section switches File Preview to that full file
+  const leftConfigPane = document.getElementById('left-config-pane');
+  if (leftConfigPane) {
+    const handleSectionSelect = (e) => {
+      const sec = e.target.closest ? e.target.closest('.cfg-section[data-preview-key]') : null;
+      if (!sec) return;
+      const key = sec.dataset.previewKey;
+      const tab = getActiveTab();
+      if (tab && key && tab.activePreviewKey !== key) {
+        void switchPreviewKeyWithGuard(tab, key);
+      }
+    };
+    leftConfigPane.addEventListener('click', handleSectionSelect);
+    leftConfigPane.addEventListener('focusin', handleSectionSelect);
+  }
+
+  // Clicking top file path inputs also focuses that file in File Preview
+  [
+    ['path-db', 'database_properties'],
+    ['path-sso', 'ssoclient_properties'],
+    ['path-log4j', 'stcliblog4j_properties'],
+    ['path-webxml', 'web_xml'],
+    ['path-proploc', 'propertie_location'],
+    ['path-classpath', 'classpath_file'],
+  ].forEach(([elId, key]) => {
+    const el = document.getElementById(elId);
+    if (el) {
+      el.addEventListener('click', () => {
+        const tab = getActiveTab();
+        if (tab && tab.activePreviewKey !== key) {
+          void switchPreviewKeyWithGuard(tab, key);
+        }
+      });
+    }
+  });
+
+  // Inline File Editor events & direct Save
+  const codeEditor = document.getElementById('code-editor-textarea');
+  if (codeEditor) {
+    codeEditor.addEventListener('input', () => {
+      const tab = getActiveTab();
+      if (!tab || !tab.previewEditable) return;
+      tab.previewDraftContent = codeEditor.value;
+      tab.previewDirty = codeEditor.value !== tab.previewOriginalContent;
+      updateSaveReloadButtonsState(tab);
+    });
+    codeEditor.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveActivePreviewFile();
+      }
+    });
+  }
+
+  document.getElementById('btn-save-active-file').addEventListener('click', () => {
+    void saveActivePreviewFile();
+  });
+  document.getElementById('btn-reload-active-file').addEventListener('click', () => {
+    void reloadActivePreviewFile();
   });
 
   document.getElementById('btn-toggle-theme').addEventListener('click', () => {
@@ -886,6 +2049,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (btn && btn.dataset.filePath) {
       await invoke('open_file_in_text_editor', { path: btn.dataset.filePath });
     }
+  });
+
+  // Java Modal
+  const closeJavaModal = () => {
+    document.getElementById('modal-java').style.display = 'none';
+  };
+  document.getElementById('footer-java-btn').addEventListener('click', async () => {
+    const tab = getActiveTab();
+    await detectJavaForTab(tab);
+    renderJavaModal((tab && tab.javaInfo) || globalJavaInfo);
+    document.getElementById('modal-java').style.display = 'flex';
+  });
+  document.getElementById('btn-close-modal-java').addEventListener('click', closeJavaModal);
+  document.getElementById('modal-btn-close-java').addEventListener('click', closeJavaModal);
+  document.getElementById('modal-btn-redetect-java').addEventListener('click', async () => {
+    const tab = getActiveTab();
+    await detectJavaForTab(tab);
+    renderJavaModal((tab && tab.javaInfo) || globalJavaInfo);
   });
 
   // Database Modal
@@ -927,6 +2108,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Load persisted history & tabs
+  void detectJavaForTab(getActiveTab());
   try {
     const settings = await invoke('get_settings');
     historyListCache = (settings && settings.history) || [];

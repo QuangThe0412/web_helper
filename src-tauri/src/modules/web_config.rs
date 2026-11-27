@@ -8,12 +8,27 @@ use crate::modules::encoding::{
 };
 use crate::modules::settings::{
     canonicalize_project_display_path, format_display_windows_path, load_settings,
-    save_web_defaults,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JavaEnvInfo {
+    pub found: bool,
+    pub path_version: Option<String>,
+    pub java_exe: Option<String>,
+    pub java_home: Option<String>,
+    pub java_home_version: Option<String>,
+    pub classpath_jre: Option<String>,
+    pub raw_version_output: Option<String>,
+    pub summary_label: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebConfigFileStatus {
@@ -35,6 +50,7 @@ pub struct WebProjectInspection {
     pub expected_web_lib_rel: String,
     pub web_lib_jar_count: usize,
     pub missing_lib_jars: Vec<String>,
+    pub has_web_app_container: bool,
     pub detected_tomcat_path: Option<String>,
     pub derived_tomcat_runtime: String,
     pub default_db_host: String,
@@ -54,6 +70,7 @@ pub struct WebProjectInspection {
     pub web_xml: WebConfigFileStatus,
     pub propertie_location: WebConfigFileStatus,
     pub classpath_file: WebConfigFileStatus,
+    pub stclib_app_log: WebConfigFileStatus,
     pub error_message: Option<String>,
 }
 
@@ -69,7 +86,10 @@ pub struct WebAutoConfigRequest {
     pub portal_domain: Option<String>,
     pub tomcat_root: Option<String>,
     pub tomcat_runtime_name: Option<String>,
+    pub log_dir: Option<String>,
     pub property_dir: Option<String>,
+    pub propertie_location_dir: Option<String>,
+    pub sync_web_lib_jars: Option<bool>,
 }
 
 impl Default for WebAutoConfigRequest {
@@ -84,7 +104,10 @@ impl Default for WebAutoConfigRequest {
             portal_domain: None,
             tomcat_root: None,
             tomcat_runtime_name: None,
+            log_dir: None,
             property_dir: None,
+            propertie_location_dir: None,
+            sync_web_lib_jars: None,
         }
     }
 }
@@ -204,7 +227,7 @@ fn find_propertie_location_file(base_proj: &Path) -> Option<PathBuf> {
     None
 }
 
-fn find_properties_dir_file(base_proj: &Path, filename: &str) -> Option<PathBuf> {
+pub(crate) fn find_properties_dir_file(base_proj: &Path, filename: &str) -> Option<PathBuf> {
     let web_dir = detect_web_dir(base_proj);
     for cand in [
         web_dir.join("WEB-INF").join("properties").join(filename),
@@ -728,16 +751,18 @@ fn check_propertie_location_needs_fix(
 
 fn parse_classpath_tomcat_and_libs(
     classpath_file: &Path,
-) -> (Option<String>, HashSet<String>, bool) {
+) -> (Option<String>, HashSet<String>, bool, bool) {
     let Ok(bytes) = fs::read(classpath_file) else {
-        return (None, HashSet::new(), false);
+        return (None, HashSet::new(), false, false);
     };
     let (text, _) = detect_and_decode_text(&bytes);
     let mut tomcat_runtime: Option<String> = None;
     let mut lib_paths = HashSet::new();
     let mut has_external_tomcat_jar = false;
+    let mut has_web_app_container = false;
     const TOMCAT_PREFIX: &str =
         "org.eclipse.jst.server.core.container/org.eclipse.jst.server.tomcat.runtimeTarget/";
+    const WEB_APP_CONTAINER: &str = "org.eclipse.jst.j2ee.internal.web.container";
 
     for line in text.lines() {
         let trimmed = line.trim();
@@ -746,6 +771,9 @@ fn parse_classpath_tomcat_and_libs(
             if let Some(end_q) = rest.find('"') {
                 let pval = rest[..end_q].trim();
                 let norm = pval.replace('\\', "/").to_lowercase();
+                if norm.contains(WEB_APP_CONTAINER) {
+                    has_web_app_container = true;
+                }
                 if let Some(t_idx) = pval.find(TOMCAT_PREFIX) {
                     tomcat_runtime = Some(pval[t_idx + TOMCAT_PREFIX.len()..].to_string());
                 }
@@ -762,7 +790,295 @@ fn parse_classpath_tomcat_and_libs(
         }
     }
 
-    (tomcat_runtime, lib_paths, has_external_tomcat_jar)
+    (
+        tomcat_runtime,
+        lib_paths,
+        has_external_tomcat_jar,
+        has_web_app_container,
+    )
+}
+
+fn parse_classpath_jre_container(classpath_file: &Path) -> Option<String> {
+    let bytes = fs::read(classpath_file).ok()?;
+    let (text, _) = detect_and_decode_text(&bytes);
+    const JRE_PREFIX: &str = "org.eclipse.jdt.launching.JRE_CONTAINER";
+    for line in text.lines() {
+        if let Some(idx) = line.find("path=\"") {
+            let rest = &line[idx + "path=\"".len()..];
+            if let Some(end_q) = rest.find('"') {
+                let pval = rest[..end_q].trim();
+                if pval.starts_with(JRE_PREFIX) {
+                    let trimmed = pval
+                        .strip_prefix(JRE_PREFIX)
+                        .unwrap_or("")
+                        .trim_start_matches('/');
+                    return Some(if trimmed.is_empty() {
+                        JRE_PREFIX.to_string()
+                    } else {
+                        trimmed.to_string()
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_java_version_from_output(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        if let Some(q1) = line.find('"') {
+            let rest = &line[q1 + 1..];
+            if let Some(q2) = rest.find('"') {
+                let ver = rest[..q2].trim();
+                if !ver.is_empty() {
+                    return Some(ver.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_java_version(java_cmd: &Path) -> (Option<String>, Option<String>) {
+    let mut cmd = Command::new(java_cmd);
+    cmd.arg("-version");
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let Ok(output) = cmd.output() else {
+        return (None, None);
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let combined = match (stderr.is_empty(), stdout.is_empty()) {
+        (false, false) => format!("{}\n{}", stderr, stdout),
+        (false, true) => stderr,
+        (true, false) => stdout,
+        (true, true) => String::new(),
+    };
+    if combined.is_empty() {
+        return (None, None);
+    }
+    let ver = extract_java_version_from_output(&combined);
+    (ver, Some(combined))
+}
+
+fn scan_common_windows_jdks() -> Option<(String, String, Option<String>)> {
+    #[cfg(windows)]
+    {
+        let mut bases: Vec<PathBuf> = Vec::new();
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let bp = Path::new(&base);
+                for vendor in [
+                    "Java",
+                    "Eclipse Adoptium",
+                    "AdoptOpenJDK",
+                    "Amazon Corretto",
+                    "Microsoft",
+                    "Zulu",
+                    "BellSoft",
+                ] {
+                    bases.push(bp.join(vendor));
+                }
+            }
+        }
+        bases.push(PathBuf::from("C:\\"));
+        bases.push(PathBuf::from("D:\\"));
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for base_dir in bases {
+            if let Ok(rd) = fs::read_dir(&base_dir) {
+                for entry in rd.filter_map(|e| e.ok()) {
+                    let p = entry.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    if name.starts_with("jdk") || name.starts_with("jre") {
+                        let exe = p.join("bin").join("java.exe");
+                        if exe.is_file() {
+                            candidates.push(exe);
+                        }
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.cmp(a));
+        for exe in candidates {
+            let (ver_opt, raw_opt) = run_java_version(&exe);
+            if let Some(ver) = ver_opt {
+                return Some((ver, exe.to_string_lossy().to_string(), raw_opt));
+            }
+        }
+    }
+    None
+}
+
+/// Detect local Java / JDK environment from PATH, `JAVA_HOME`, common JDK folders, and `.classpath` JRE container.
+pub fn detect_java_env(project_path: Option<&str>) -> JavaEnvInfo {
+    let (path_version, mut raw_version_output) = run_java_version(Path::new("java"));
+
+    let mut java_exe = {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("where");
+            cmd.arg("java");
+            cmd.creation_flags(0x08000000);
+            cmd.output().ok().and_then(|out| {
+                if !out.status.success() {
+                    return None;
+                }
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(|s| s.to_string())
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
+
+    let java_home = std::env::var("JAVA_HOME")
+        .ok()
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut java_home_raw: Option<String> = None;
+    let java_home_version = java_home.as_deref().and_then(|home| {
+        #[cfg(windows)]
+        let bin = Path::new(home).join("bin").join("java.exe");
+        #[cfg(not(windows))]
+        let bin = Path::new(home).join("bin").join("java");
+        if bin.is_file() {
+            let (ver, raw) = run_java_version(&bin);
+            java_home_raw = raw;
+            if java_exe.is_none() {
+                java_exe = Some(bin.to_string_lossy().to_string());
+            }
+            ver
+        } else {
+            None
+        }
+    });
+
+    if raw_version_output.is_none() {
+        raw_version_output = java_home_raw;
+    }
+
+    let mut scanned_version: Option<String> = None;
+    if path_version.is_none() && java_home_version.is_none() {
+        if let Some((ver, exe, raw)) = scan_common_windows_jdks() {
+            scanned_version = Some(ver);
+            if java_exe.is_none() {
+                java_exe = Some(exe);
+            }
+            if raw_version_output.is_none() {
+                raw_version_output = raw;
+            }
+        }
+    }
+
+    let classpath_jre = project_path
+        .map(|p| p.trim().trim_matches('"').replace('/', "\\"))
+        .filter(|p| !p.is_empty())
+        .and_then(|p| {
+            let cp = Path::new(&p).join(".classpath");
+            if cp.is_file() {
+                parse_classpath_jre_container(&cp)
+            } else {
+                None
+            }
+        });
+
+    let found = path_version.is_some() || java_home_version.is_some() || scanned_version.is_some();
+    let summary_label = match (&path_version, &java_home_version, &scanned_version) {
+        (Some(pv), Some(hv), _) if pv != hv => format!("JDK {} (HOME: {})", pv, hv),
+        (Some(pv), _, _) => format!("JDK {}", pv),
+        (None, Some(hv), _) => format!("JDK {}", hv),
+        (None, None, Some(sv)) => format!("JDK {}", sv),
+        (None, None, None) => "Not found".to_string(),
+    };
+
+    JavaEnvInfo {
+        found,
+        path_version: path_version.or(scanned_version),
+        java_exe,
+        java_home,
+        java_home_version,
+        classpath_jre,
+        raw_version_output,
+        summary_label,
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{} B", bytes)
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn find_stclib_app_log_file(
+    base_proj: &Path,
+    log4j_file: Option<&Path>,
+) -> (Option<PathBuf>, PathBuf) {
+    let mut configured_path: Option<PathBuf> = None;
+
+    if let Some(lf) = log4j_file {
+        if let Ok(bytes) = fs::read(lf) {
+            let (text, _) = detect_and_decode_text(&bytes);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                    continue;
+                }
+                if let Some(idx) = trimmed.find('=') {
+                    let key = trimmed[..idx].trim().to_lowercase();
+                    if key.starts_with("log4j.appender.") && key.ends_with(".file") {
+                        let val = unescape_java_property_value(trimmed[idx + 1..].trim());
+                        let val_lower = val.to_lowercase();
+                        if key.contains("stclibapp") || val_lower.contains("stclibapp") {
+                            let clean = val.trim().trim_matches('"').replace('/', "\\");
+                            if !clean.is_empty() {
+                                let raw_pb = PathBuf::from(&clean);
+                                let pb = if raw_pb.is_relative() {
+                                    base_proj.join(raw_pb)
+                                } else {
+                                    raw_pb
+                                };
+                                if pb.is_file() {
+                                    return (Some(pb.clone()), pb);
+                                }
+                                if configured_path.is_none() {
+                                    configured_path = Some(pb);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let local_log = base_proj.join("log").join("stclibApp.log");
+    if local_log.is_file() {
+        return (Some(local_log.clone()), local_log);
+    }
+    let local_logs = base_proj.join("logs").join("stclibApp.log");
+    if local_logs.is_file() {
+        return (Some(local_logs.clone()), local_logs);
+    }
+
+    (None, configured_path.unwrap_or(local_log))
 }
 
 /// Inspect a Web Dev project and check all 6 target configuration files.
@@ -815,6 +1131,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let exp_webxml_path = format_display_windows_path(&web_dir.join("WEB-INF").join("web.xml"));
     let exp_proploc_path = format_display_windows_path(&base_proj.join("propertie.location"));
     let exp_cp_path = format_display_windows_path(&base_proj.join(".classpath"));
+    let exp_applog_path = format_display_windows_path(&base_proj.join("log").join("stclibApp.log"));
 
     if !is_valid_directory {
         let missing_status = |expected: String| WebConfigFileStatus {
@@ -834,6 +1151,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
             expected_web_lib_rel: web_lib_rel,
             web_lib_jar_count: 0,
             missing_lib_jars: Vec::new(),
+            has_web_app_container: false,
             detected_tomcat_path,
             derived_tomcat_runtime,
             default_db_host,
@@ -853,6 +1171,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
             web_xml: missing_status(exp_webxml_path),
             propertie_location: missing_status(exp_proploc_path),
             classpath_file: missing_status(exp_cp_path),
+            stclib_app_log: missing_status(exp_applog_path),
             error_message: Some("Selected project directory does not exist.".to_string()),
         };
     }
@@ -893,10 +1212,20 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let mut current_portal_domain = None;
     let ssoclient_properties = match sso_pb {
         Some(ref p) => {
-            let (needs_fix, cur_ctx, cur_dom, detail) =
+            let (mut needs_fix, cur_ctx, cur_dom, mut detail) =
                 check_ssoclient_needs_fix(p, &default_portal_context_path, &default_portal_domain);
             current_portal_context_path = cur_ctx;
             current_portal_domain = cur_dom;
+            if let Some(ref tc_path) = detected_tomcat_path {
+                let tc_insp = crate::modules::tomcat_manager::inspect_tomcat_config(
+                    Some(tc_path),
+                    Some(&display_proj),
+                );
+                if tc_insp.valid_tomcat_dir && tc_insp.sso_mapping_status == "MISMATCH" {
+                    needs_fix = true;
+                    detail = format!("{} | Tomcat SSO rule: {}", detail, tc_insp.sso_mapping_detail);
+                }
+            }
             WebConfigFileStatus {
                 found: true,
                 path: Some(format_display_windows_path(p)),
@@ -1019,8 +1348,11 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let cp_pb = base_proj.join(".classpath");
     let mut current_tomcat_runtime = None;
     let mut missing_lib_jars = Vec::new();
+    let mut has_web_app_container = false;
     let classpath_file = if cp_pb.is_file() {
-        let (cur_rt, existing_refs, has_ext_tc) = parse_classpath_tomcat_and_libs(&cp_pb);
+        let (cur_rt, existing_refs, has_ext_tc, web_app_con) =
+            parse_classpath_tomcat_and_libs(&cp_pb);
+        has_web_app_container = web_app_con;
         current_tomcat_runtime = cur_rt.clone();
         for jar in &all_lib_jars {
             let full_rel_lower = format!("{}/{}", web_lib_rel.to_lowercase(), jar.to_lowercase());
@@ -1033,18 +1365,23 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
             .as_deref()
             .map(|r| !r.eq_ignore_ascii_case(&derived_tomcat_runtime))
             .unwrap_or(true);
-        let needs_fix = rt_mismatch || has_ext_tc || !missing_lib_jars.is_empty();
-        let detail = if needs_fix {
+        let needs_fix = rt_mismatch || has_ext_tc;
+        let libs_summary = if has_web_app_container {
             format!(
-                "Tomcat: {} | Missing JARs: {}",
-                cur_rt.as_deref().unwrap_or("(none)"),
-                missing_lib_jars.len()
+                "{} JAR(s) via Web App Libraries container",
+                web_lib_jar_count
             )
         } else {
+            format!("{} JAR(s) in WEB-INF/lib", web_lib_jar_count)
+        };
+        let detail = if needs_fix {
             format!(
-                "Tomcat OK ({}) | {} lib JARs linked",
-                derived_tomcat_runtime, web_lib_jar_count
+                "Tomcat: {} | {}",
+                cur_rt.as_deref().unwrap_or("(none)"),
+                libs_summary
             )
+        } else {
+            format!("Tomcat OK ({}) | {}", derived_tomcat_runtime, libs_summary)
         };
         WebConfigFileStatus {
             found: true,
@@ -1065,6 +1402,33 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         }
     };
 
+    // 7. stclibApp.log (stcApplog)
+    let (applog_found_pb, applog_exp_pb) = find_stclib_app_log_file(base_proj, log4j_pb.as_deref());
+    let stclib_app_log = match applog_found_pb {
+        Some(ref p) => {
+            let size_str = fs::metadata(p)
+                .map(|m| format_file_size(m.len()))
+                .unwrap_or_else(|_| "unknown size".to_string());
+            let disp = format_display_windows_path(p);
+            WebConfigFileStatus {
+                found: true,
+                path: Some(disp.clone()),
+                expected_path: disp,
+                needs_fix: false,
+                status: "OK".to_string(),
+                detail: format!("stclibApp.log ({})", size_str),
+            }
+        }
+        None => WebConfigFileStatus {
+            found: false,
+            path: None,
+            expected_path: format_display_windows_path(&applog_exp_pb),
+            needs_fix: false,
+            status: "MISSING".to_string(),
+            detail: "stclibApp.log not found".to_string(),
+        },
+    };
+
     WebProjectInspection {
         is_valid_directory: true,
         project_path: display_proj,
@@ -1074,6 +1438,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         expected_web_lib_rel: web_lib_rel,
         web_lib_jar_count,
         missing_lib_jars,
+        has_web_app_container,
         detected_tomcat_path,
         derived_tomcat_runtime,
         default_db_host,
@@ -1093,6 +1458,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         web_xml,
         propertie_location,
         classpath_file,
+        stclib_app_log,
         error_message: None,
     }
 }
@@ -1296,7 +1662,7 @@ fn map_appender_log_filename(appender_name: &str, existing_path: &str) -> String
 
 fn update_stcliblog4j_properties_file(
     log4j_file: &Path,
-    project_slash: &str,
+    target_log_dir: &str,
 ) -> Result<(bool, Vec<String>), String> {
     let bytes = fs::read(log4j_file)
         .map_err(|e| format!("Failed to read '{}': {}", log4j_file.display(), e))?;
@@ -1311,7 +1677,7 @@ fn update_stcliblog4j_properties_file(
     let mut out_lines = Vec::new();
     let mut changed = false;
     let mut updated_logs = Vec::new();
-    let local_log_dir = format!("{}/log", project_slash.trim_end_matches('/'));
+    let local_log_dir = normalize_slash_trim(target_log_dir);
 
     for raw_line in content.lines() {
         let trimmed = raw_line.trim();
@@ -1464,6 +1830,7 @@ fn update_classpath_file(
     base_proj: &Path,
     tomcat_root: Option<&str>,
     target_runtime_name: &str,
+    sync_web_lib_jars: bool,
 ) -> Result<(bool, usize), String> {
     let bytes =
         fs::read(cp_file).map_err(|e| format!("Failed to read '{}': {}", cp_file.display(), e))?;
@@ -1551,19 +1918,21 @@ fn update_classpath_file(
     }
 
     let mut added_jars_count = 0usize;
-    for jar in &all_jars {
-        let rel_jar = format!("{}/{}", web_lib_rel, jar);
-        let rel_lower = rel_jar.to_lowercase();
-        let jar_lower = jar.to_lowercase();
-        if !existing_refs.contains(&rel_lower) && !existing_refs.contains(&jar_lower) {
-            existing_refs.insert(rel_lower);
-            existing_refs.insert(jar_lower);
-            additions.push(format!(
-                "\t<classpathentry kind=\"lib\" path=\"{}\"/>",
-                rel_jar
-            ));
-            added_jars_count += 1;
-            changed = true;
+    if sync_web_lib_jars {
+        for jar in &all_jars {
+            let rel_jar = format!("{}/{}", web_lib_rel, jar);
+            let rel_lower = rel_jar.to_lowercase();
+            let jar_lower = jar.to_lowercase();
+            if !existing_refs.contains(&rel_lower) && !existing_refs.contains(&jar_lower) {
+                existing_refs.insert(rel_lower);
+                existing_refs.insert(jar_lower);
+                additions.push(format!(
+                    "\t<classpathentry kind=\"lib\" path=\"{}\"/>",
+                    rel_jar
+                ));
+                added_jars_count += 1;
+                changed = true;
+            }
         }
     }
 
@@ -1657,6 +2026,14 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| derive_eclipse_tomcat_runtime_name(tomcat_root.as_deref()));
+    let log_dir_target = req
+        .log_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_slash_trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| before.expected_log_dir.clone());
     let property_dir = req
         .property_dir
         .as_deref()
@@ -1664,8 +2041,17 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| before.expected_properties_dir.clone());
+    let propertie_location_dir = req
+        .propertie_location_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| property_dir.clone());
+    let sync_web_lib_jars = req.sync_web_lib_jars.unwrap_or(false);
 
-    let _ = save_web_defaults(
+    #[cfg(not(test))]
+    let _ = crate::modules::settings::save_web_defaults(
         Some(&db_host),
         Some(&db_name),
         Some(&db_user),
@@ -1676,11 +2062,6 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
     );
 
     let base_proj = Path::new(&before.project_path);
-    let proj_slash = before
-        .project_path
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_string();
 
     let mut updated_files = Vec::new();
     let mut skipped_files = Vec::new();
@@ -1688,9 +2069,9 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
 
     // Ensure local log/ directory exists when log4j is present
     if before.stcliblog4j_properties.found {
-        let log_dir = base_proj.join("log");
-        if !log_dir.exists() {
-            let _ = fs::create_dir_all(&log_dir);
+        let log_dir_pb = PathBuf::from(log_dir_target.replace('/', "\\"));
+        if !log_dir_pb.exists() {
+            let _ = fs::create_dir_all(&log_dir_pb);
         }
     }
 
@@ -1729,12 +2110,12 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
 
     // 3. stcliblog4j.properties
     if let Some(ref p) = before.stcliblog4j_properties.path {
-        let (changed, logs) = update_stcliblog4j_properties_file(Path::new(p), &proj_slash)?;
+        let (changed, logs) = update_stcliblog4j_properties_file(Path::new(p), &log_dir_target)?;
         if changed {
             updated_files.push("stcliblog4j.properties".to_string());
             changes.push(format!(
-                "stcliblog4j.properties -> {}/log/ ({})",
-                proj_slash,
+                "stcliblog4j.properties -> {}/ ({})",
+                log_dir_target,
                 logs.join(", ")
             ));
         }
@@ -1757,11 +2138,11 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
 
     // 5. propertie.location
     if let Some(ref p) = before.propertie_location.path {
-        if update_propertie_location_file(Path::new(p), &property_dir)? {
+        if update_propertie_location_file(Path::new(p), &propertie_location_dir)? {
             updated_files.push("propertie.location".to_string());
             changes.push(format!(
                 "propertie.location -> {}",
-                property_dir.replace('/', "\\")
+                propertie_location_dir.replace('/', "\\")
             ));
         }
     } else {
@@ -1775,13 +2156,19 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
             base_proj,
             tomcat_root.as_deref(),
             &tomcat_runtime,
+            sync_web_lib_jars,
         )?;
         if changed {
             updated_files.push(".classpath".to_string());
-            changes.push(format!(
-                ".classpath -> Tomcat '{}', added {} WEB-INF/lib JAR(s)",
-                tomcat_runtime, added_jars
-            ));
+            let detail_msg = if added_jars > 0 {
+                format!(
+                    ".classpath -> Tomcat '{}', added {} WEB-INF/lib JAR(s)",
+                    tomcat_runtime, added_jars
+                )
+            } else {
+                format!(".classpath -> Tomcat '{}'", tomcat_runtime)
+            };
+            changes.push(detail_msg);
         }
     } else {
         skipped_files.push(".classpath".to_string());

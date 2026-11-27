@@ -101,25 +101,38 @@
 
       <!-- Row 5: Quick Action Bar -->
       <div class="toolbar-row build-control-row">
-        <button id="btn-auto-config" class="win95-btn btn-primary-action btn-bold" disabled
-          title="Apply Auto Config to all 6 Web configuration files">
-          Auto Config
-        </button>
-        <button id="btn-rescan-project" class="win95-btn" disabled
-          title="Re-scan all 6 configuration files and WEB-INF/lib JARs">
-          Re-scan
-        </button>
-        <button id="btn-open-project-dir" class="win95-btn" disabled
-          title="Open Web project folder in Windows Explorer">
-          Open Project Folder
-        </button>
         <span id="badge-overall-status" class="badge badge-gray">READY</span>
-
-        <div class="toolbar-spacer"></div>
         <span id="web-lib-summary-badge" class="badge badge-gray"
           title="JAR files in WebContent/WEB-INF/lib vs .classpath">
           WEB-INF/lib: 0 JARs
         </span>
+        <div class="toolbar-spacer"></div>
+        <div class="toolbar-action-group">
+          <button id="btn-public-ip" class="win95-btn"
+            title="Preview and apply machine IP to Tomcat server.xml &amp; project IP configs">
+            Public IP
+          </button>
+          <button id="btn-run-tomcat" class="win95-btn"
+            title="Start or stop local Apache Tomcat in background (output shown in CMD)">
+            Run Tomcat
+          </button>
+          <button id="btn-open-project-dir" class="win95-btn" disabled
+            title="Open Web project folder in Windows Explorer">
+            Open Project Folder
+          </button>
+          <button id="btn-toggle-cmd" class="win95-btn"
+            title="Show or hide Tomcat CMD console">
+            Show CMD
+          </button>
+          <button id="btn-rescan-project" class="win95-btn" disabled
+            title="Re-scan all 6 configuration files and WEB-INF/lib JARs">
+            Re-scan
+          </button>
+          <button id="btn-auto-config" class="win95-btn btn-primary-action btn-bold" disabled
+            title="Apply Auto Config to all 6 Web configuration files">
+            Auto Config
+          </button>
+        </div>
       </div>
     </fieldset>
 
@@ -140,7 +153,7 @@
 
         <div class="config-scroll-area">
           <!-- 1. Database -->
-          <div class="cfg-section">
+          <div class="cfg-section" data-preview-key="database_properties">
             <div class="cfg-section-header">
               <span>1. database.properties</span>
               <span id="cfg-status-db" class="badge badge-gray">N/A</span>
@@ -158,7 +171,7 @@
           </div>
 
           <!-- 2. SSO Client -->
-          <div class="cfg-section">
+          <div class="cfg-section" data-preview-key="ssoclient_properties">
             <div class="cfg-section-header">
               <span>2. ssoclient.properties</span>
               <span id="cfg-status-sso" class="badge badge-gray">N/A</span>
@@ -171,26 +184,51 @@
             </div>
           </div>
 
-          <!-- 3-5. Log4j / web.xml / propertie.location -->
-          <div class="cfg-section">
+          <!-- 3. stcliblog4j.properties -->
+          <div class="cfg-section" data-preview-key="stcliblog4j_properties">
             <div class="cfg-section-header">
-              <span>3-5. Log4j / web.xml / propertie.location</span>
-              <span id="cfg-status-paths" class="badge badge-gray">N/A</span>
+              <span>3. stcliblog4j.properties</span>
+              <span id="cfg-status-log4j" class="badge badge-gray">N/A</span>
             </div>
             <div class="cfg-grid">
               <label for="input-log-dir" class="cfg-label"
                 title="stclibSys.log, stclibApp.log, stclib.log, batch.log target folder">Local log/ dir:</label>
-              <input id="input-log-dir" type="text" class="cfg-input text-mono" readonly
-                placeholder="Auto resolved from project path" />
-              <label for="input-property-dir" class="cfg-label"
-                title="web.xml property-dir &amp; propertie.location target folder">property-dir:</label>
-              <input id="input-property-dir" type="text" class="cfg-input text-mono"
+              <input id="input-log-dir" type="text" class="cfg-input text-mono" placeholder="{project}/log" />
+              <label class="cfg-label">Appenders:</label>
+              <div id="log4j-detail-note" class="cfg-static-note text-mono">No project selected.</div>
+            </div>
+          </div>
+
+          <!-- 4. web.xml -->
+          <div class="cfg-section" data-preview-key="web_xml">
+            <div class="cfg-section-header">
+              <span>4. web.xml</span>
+              <span id="cfg-status-webxml" class="badge badge-gray">N/A</span>
+            </div>
+            <div class="cfg-grid">
+              <label for="input-webxml-property-dir" class="cfg-label"
+                title="web.xml &lt;param-name&gt;property-dir&lt;/param-name&gt;">property-dir:</label>
+              <input id="input-webxml-property-dir" type="text" class="cfg-input text-mono"
                 placeholder="{project}/WebContent/WEB-INF/properties" />
             </div>
           </div>
 
+          <!-- 5. propertie.location -->
+          <div class="cfg-section" data-preview-key="propertie_location">
+            <div class="cfg-section-header">
+              <span>5. propertie.location</span>
+              <span id="cfg-status-proploc" class="badge badge-gray">N/A</span>
+            </div>
+            <div class="cfg-grid">
+              <label for="input-proploc-path" class="cfg-label"
+                title="Target properties directory inside propertie.location">Location Path:</label>
+              <input id="input-proploc-path" type="text" class="cfg-input text-mono"
+                placeholder="{project}\WebContent\WEB-INF\properties" />
+            </div>
+          </div>
+
           <!-- 6. Tomcat & Classpath -->
-          <div class="cfg-section">
+          <div class="cfg-section" data-preview-key="classpath_file">
             <div class="cfg-section-header">
               <span>6. .classpath (Tomcat &amp; WEB-INF/lib)</span>
               <span id="cfg-status-classpath" class="badge badge-gray">N/A</span>
@@ -204,8 +242,13 @@
               </div>
               <label for="input-tomcat-runtime" class="cfg-label">Tomcat Runtime:</label>
               <input id="input-tomcat-runtime" type="text" class="cfg-input text-mono" value="Apache Tomcat v11.0" />
-              <label class="cfg-label">Missing Libs:</label>
-              <div id="missing-libs-note" class="cfg-static-note text-mono">No project selected.</div>
+              <label class="cfg-label">WEB-INF/lib:</label>
+              <div id="web-libs-note" class="cfg-static-note text-mono">No project selected.</div>
+              <label class="cfg-label">Sync Libs:</label>
+              <div class="cfg-checkbox-row">
+                <input id="chk-sync-web-libs" type="checkbox" />
+                <label for="chk-sync-web-libs">Add WEB-INF/lib JARs to .classpath</label>
+              </div>
             </div>
           </div>
         </div>
@@ -218,6 +261,17 @@
         <legend class="col-legend">
           <span id="preview-pane-title">File Preview</span>
           <div class="legend-actions">
+            <button id="btn-save-active-file" class="win95-btn btn-xs btn-bold" disabled
+              title="Save changes directly to file (Ctrl+S)">
+              Save
+            </button>
+            <button id="btn-open-stc-applog" class="win95-btn btn-xs" disabled
+              title="Open stclibApp.log (resolved from stcliblog4j.properties)">
+              Open Log
+            </button>
+            <button id="btn-reload-active-file" class="win95-btn btn-xs" disabled title="Reload file from disk">
+              Reload
+            </button>
             <button id="btn-toggle-theme" class="win95-btn btn-xs" title="Toggle Light/Dark theme">
               Dark
             </button>
@@ -228,32 +282,49 @@
           </div>
         </legend>
 
-        <div class="preview-tabs-bar" id="preview-tabs-bar">
-          <button class="preview-tab active" data-key="database_properties">database.properties</button>
-          <button class="preview-tab" data-key="ssoclient_properties">ssoclient.properties</button>
-          <button class="preview-tab" data-key="stcliblog4j_properties">stcliblog4j.properties</button>
-          <button class="preview-tab" data-key="web_xml">web.xml</button>
-          <button class="preview-tab" data-key="propertie_location">propertie.location</button>
-          <button class="preview-tab" data-key="classpath_file">.classpath</button>
-          <button class="preview-tab" data-key="activity_log">Activity Log</button>
-        </div>
-
         <div id="preview-file-path-bar" class="preview-file-path-bar text-mono">
           Select a project directory to inspect files.
         </div>
 
         <div id="code-viewer-container" class="code-viewer-container">
-          <pre id="code-viewer-content" class="code-viewer-content text-mono">Select a Web project directory above to inspect all 6 configuration files.</pre>
+          <textarea id="code-editor-textarea" class="code-editor-textarea text-mono" spellcheck="false" wrap="off"
+            readonly
+            placeholder="Select a Web project directory above to inspect and edit configuration files."></textarea>
         </div>
       </fieldset>
     </div>
 
+    <!-- COLLAPSIBLE TOMCAT CMD CONSOLE -->
+    <div id="cmd-panel-resizer" class="cmd-panel-resizer" style="display: none;"
+      title="Drag to resize CMD panel"></div>
+    <div id="tomcat-cmd-panel" class="win95-box cmd-panel" style="display: none;">
+      <div class="cmd-panel-header">
+        <div class="legend-actions">
+          <span><b>Tomcat CMD Console</b></span>
+          <span id="cmd-status-badge" class="badge badge-gray">STOPPED</span>
+          <span id="cmd-url-hint" class="cmd-url-hint text-mono"></span>
+        </div>
+        <div class="legend-actions">
+          <button id="btn-cmd-start-stop" type="button" class="win95-btn btn-xs btn-bold">Run</button>
+          <button id="btn-cmd-clear" type="button" class="win95-btn btn-xs">Clear</button>
+          <button id="btn-cmd-hide" type="button" class="win95-btn btn-xs">Hide</button>
+        </div>
+      </div>
+      <pre id="tomcat-cmd-output" class="cmd-output-box text-mono">Tomcat CMD is ready. Click "Run Tomcat" to start in background.</pre>
+    </div>
+
     <!-- 3. FOOTER STATUS BAR -->
     <div class="status-bar app-footer-bar">
+      <div id="footer-java-btn" class="status-bar-field footer-clickable"
+        title="Click to inspect Java / JDK environment">
+        <span class="footer-label"><b>Java:</b></span>
+        <span id="footer-java-val" class="footer-val">Detecting...</span>
+      </div>
+
       <div id="footer-tomcat-btn" class="status-bar-field footer-clickable"
-        title="Click to select local Apache Tomcat folder">
+        title="Click to inspect Apache Tomcat config, users, roles, URL &amp; SSO mapping">
         <span class="footer-label"><b>Tomcat:</b></span>
-        <span id="footer-tomcat-val" class="footer-val">Not detected</span>
+        <span id="footer-tomcat-val" class="footer-val">Not found</span>
       </div>
 
       <div id="footer-db-btn" class="status-bar-field footer-clickable"
@@ -280,11 +351,26 @@
       </div>
       <div class="window-body modal-content-box">
         <table class="modal-info-table">
-          <tr><td class="lbl">Status:</td><td id="modal-db-status">-</td></tr>
-          <tr><td class="lbl">DB Type / Driver:</td><td id="modal-db-driver">-</td></tr>
-          <tr><td class="lbl">Server / Instance:</td><td id="modal-db-server" class="text-mono">-</td></tr>
-          <tr><td class="lbl">Database:</td><td id="modal-db-name" class="text-mono">-</td></tr>
-          <tr><td class="lbl">User:</td><td id="modal-db-user" class="text-mono">-</td></tr>
+          <tr>
+            <td class="lbl">Status:</td>
+            <td id="modal-db-status">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">DB Type / Driver:</td>
+            <td id="modal-db-driver">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">Server / Instance:</td>
+            <td id="modal-db-server" class="text-mono">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">Database:</td>
+            <td id="modal-db-name" class="text-mono">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">User:</td>
+            <td id="modal-db-user" class="text-mono">-</td>
+          </tr>
           <tr>
             <td class="lbl">Password:</td>
             <td>
@@ -294,11 +380,15 @@
           </tr>
           <tr>
             <td class="lbl">JDBC URL:</td>
-            <td><div id="modal-db-url" class="path-scroll-box text-mono">-</div></td>
+            <td>
+              <div id="modal-db-url" class="path-scroll-box text-mono">-</div>
+            </td>
           </tr>
           <tr>
             <td class="lbl">database.properties:</td>
-            <td><div id="modal-db-prop-file" class="path-scroll-box text-mono">-</div></td>
+            <td>
+              <div id="modal-db-prop-file" class="path-scroll-box text-mono">-</div>
+            </td>
           </tr>
         </table>
         <div id="modal-db-test-result" class="autoconfig-summary" style="display: none;"></div>
@@ -329,6 +419,266 @@
         <div class="modal-bottom-bar">
           <div class="flex-spacer"></div>
           <button id="btn-ok-alert" class="win95-btn btn-bold">OK</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: JAVA ENVIRONMENT -->
+  <div id="modal-java" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window">
+      <div class="title-bar">
+        <div class="title-bar-text">Java / JDK Environment</div>
+        <div class="title-bar-controls">
+          <button aria-label="Close" id="btn-close-modal-java"></button>
+        </div>
+      </div>
+      <div class="window-body modal-content-box">
+        <table class="modal-info-table">
+          <tr>
+            <td class="lbl">Status:</td>
+            <td id="modal-java-status">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">Active java (PATH):</td>
+            <td id="modal-java-version" class="text-mono">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">java.exe:</td>
+            <td>
+              <div id="modal-java-exe" class="path-scroll-box text-mono">-</div>
+            </td>
+          </tr>
+          <tr>
+            <td class="lbl">JAVA_HOME:</td>
+            <td>
+              <div id="modal-java-home" class="path-scroll-box text-mono">-</div>
+            </td>
+          </tr>
+          <tr>
+            <td class="lbl">JAVA_HOME Ver:</td>
+            <td id="modal-java-home-ver" class="text-mono">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">.classpath JRE:</td>
+            <td>
+              <div id="modal-java-cp-jre" class="path-scroll-box text-mono">-</div>
+            </td>
+          </tr>
+        </table>
+        <div id="modal-java-raw" class="autoconfig-summary text-mono" style="display: none;"></div>
+        <div class="modal-bottom-bar">
+          <button id="modal-btn-redetect-java" class="win95-btn btn-bold">Re-detect</button>
+          <div class="flex-spacer"></div>
+          <button id="modal-btn-close-java" class="win95-btn">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: APACHE TOMCAT INSPECTOR -->
+  <div id="modal-tomcat" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window modal-tomcat-window">
+      <div class="title-bar">
+        <div class="title-bar-text">Apache Tomcat Configuration &amp; Context Check</div>
+        <div class="title-bar-controls">
+          <button aria-label="Close" id="btn-close-modal-tomcat"></button>
+        </div>
+      </div>
+      <div class="window-body modal-content-box">
+        <div id="modal-tomcat-empty-box" class="tomcat-empty-box" style="display: none;">
+          <div id="modal-tomcat-empty-msg" class="tomcat-empty-msg">
+            No Apache Tomcat folder has been selected yet. Please select your local Tomcat directory to inspect users, roles, URL, contexts, and SSO mapping.
+          </div>
+          <button id="modal-btn-pick-tomcat-empty" type="button" class="win95-btn btn-bold">
+            Select Tomcat Folder...
+          </button>
+        </div>
+
+        <div id="modal-tomcat-details" class="tomcat-details-wrap">
+          <div id="modal-tomcat-notice" class="tomcat-notice-banner" style="display: none;"></div>
+          <table class="modal-info-table">
+            <tr>
+              <td class="lbl">Status / Runtime:</td>
+              <td id="modal-tomcat-status">-</td>
+            </tr>
+            <tr>
+              <td class="lbl">Tomcat Path:</td>
+              <td>
+                <div class="cfg-inline-row">
+                  <div id="modal-tomcat-path" class="path-scroll-box text-mono">-</div>
+                  <button id="modal-btn-browse-tomcat-inline" type="button" class="win95-btn btn-xs">Browse...</button>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td class="lbl">HTTP / HTTPS / Host:</td>
+              <td>
+                <div id="modal-tomcat-server-summary" class="tomcat-server-chips text-mono">-</div>
+              </td>
+            </tr>
+            <tr>
+              <td class="lbl">Configured URL:</td>
+              <td>
+                <div id="modal-tomcat-url" class="path-scroll-box text-mono">-</div>
+              </td>
+            </tr>
+            <tr>
+              <td class="lbl">Admin Pages:</td>
+              <td>
+                <div id="modal-tomcat-admin-links" class="tomcat-admin-links">
+                  <a href="#" id="link-tomcat-manager" class="tomcat-admin-link">Manager App (/manager/html)</a>
+                  <a href="#" id="link-tomcat-host-manager" class="tomcat-admin-link">Host Manager (/host-manager/html)</a>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td class="lbl">Project Context:</td>
+              <td id="modal-tomcat-project-ctx">-</td>
+            </tr>
+            <tr>
+              <td class="lbl">SSO IP Rule:</td>
+              <td id="modal-tomcat-sso-rule">-</td>
+            </tr>
+            <tr>
+              <td class="lbl">Roles:</td>
+              <td>
+                <div id="modal-tomcat-roles" class="tomcat-roles-wrap">-</div>
+              </td>
+            </tr>
+          </table>
+
+          <div class="tomcat-section-header">
+            <span>Users (conf/tomcat-users.xml)</span>
+            <div class="legend-actions">
+              <button id="modal-btn-activate-tc-users" type="button" class="win95-btn btn-xs" style="display: none;">
+                Activate Users/Roles
+              </button>
+              <button id="modal-btn-toggle-tc-pwd" type="button" class="win95-btn btn-xs" style="display: none;">
+                Show Passwords
+              </button>
+            </div>
+          </div>
+          <div class="tomcat-subtable-box">
+            <table class="tomcat-subtable">
+              <thead>
+                <tr>
+                  <th style="width: 28%;">Username</th>
+                  <th style="width: 28%;">Password</th>
+                  <th style="width: 44%;">Roles</th>
+                </tr>
+              </thead>
+              <tbody id="modal-tomcat-users-body">
+                <tr><td colspan="3">No users configured.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="tomcat-section-header">
+            <span>Loaded Contexts (server.xml / Catalina / webapps)</span>
+            <span id="modal-tomcat-ctx-count" class="badge badge-gray">0</span>
+          </div>
+          <div class="tomcat-subtable-box">
+            <table class="tomcat-subtable">
+              <thead>
+                <tr>
+                  <th style="width: 26%;">Context Path</th>
+                  <th style="width: 28%;">Source</th>
+                  <th style="width: 46%;">docBase</th>
+                </tr>
+              </thead>
+              <tbody id="modal-tomcat-contexts-body">
+                <tr><td colspan="3">No contexts found.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="modal-bottom-bar">
+          <button id="modal-btn-run-tomcat" type="button" class="win95-btn btn-bold">Run Tomcat</button>
+          <button id="modal-btn-browse-tomcat" type="button" class="win95-btn">Browse Path...</button>
+          <button id="modal-btn-rescan-tomcat" type="button" class="win95-btn">Re-scan</button>
+          <button id="modal-btn-open-server-xml" type="button" class="win95-btn" disabled>server.xml</button>
+          <button id="modal-btn-open-tomcat-users" type="button" class="win95-btn" disabled>tomcat-users.xml</button>
+          <div class="flex-spacer"></div>
+          <button id="modal-btn-close-tomcat" type="button" class="win95-btn">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: PUBLIC IP (OLD -> NEW) -->
+  <div id="modal-public-ip" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window modal-pubip-window">
+      <div class="title-bar">
+        <div class="title-bar-text">Public IP Configuration (Old -&gt; New)</div>
+        <div class="title-bar-controls">
+          <button aria-label="Close" id="btn-close-modal-pubip"></button>
+        </div>
+      </div>
+      <div class="window-body modal-content-box">
+        <div id="modal-pubip-loading" class="modal-loading-bar" style="display: none;">
+          <span id="modal-pubip-loading-text" class="modal-loading-text">Loading...</span>
+          <div class="win95-progress-track">
+            <div class="win95-progress-indeterminate"></div>
+          </div>
+        </div>
+        <table class="modal-info-table">
+          <tr>
+            <td class="lbl">Target IP / Host:</td>
+            <td>
+              <input id="modal-pubip-target" type="text" class="cfg-input text-mono"
+                placeholder="e.g. 192.168.0.153 or localhost" />
+              <div id="modal-pubip-chips" class="pubip-chips-wrap"></div>
+            </td>
+          </tr>
+        </table>
+
+        <div class="tomcat-section-header">
+          <span>Configuration Changes Preview (Old -&gt; New)</span>
+        </div>
+        <div class="tomcat-subtable-box" style="max-height: 180px;">
+          <table class="tomcat-subtable">
+            <thead>
+              <tr>
+                <th style="width: 26%;">Target</th>
+                <th style="width: 37%;">Current (Old)</th>
+                <th style="width: 37%;">New</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Tomcat Host</b></td>
+                <td id="pubip-old-tc-host" class="text-mono">-</td>
+                <td id="pubip-new-tc-host" class="text-mono">-</td>
+              </tr>
+              <tr>
+                <td><b>Tomcat URL</b></td>
+                <td id="pubip-old-tc-url" class="text-mono">-</td>
+                <td id="pubip-new-tc-url" class="text-mono">-</td>
+              </tr>
+              <tr>
+                <td><b>SSO Client IP</b></td>
+                <td id="pubip-old-sso-ip" class="text-mono">-</td>
+                <td id="pubip-new-sso-ip" class="text-mono">-</td>
+              </tr>
+              <tr>
+                <td><b>SSO PortalDomain</b></td>
+                <td id="pubip-old-sso-domain" class="text-mono">-</td>
+                <td id="pubip-new-sso-domain" class="text-mono">-</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pubip-note">
+          Note: database.properties (DB Server IP) is NOT modified.
+        </div>
+        <div id="modal-pubip-result" class="autoconfig-summary" style="display: none;"></div>
+        <div class="modal-bottom-bar">
+          <button id="modal-btn-apply-pubip" type="button" class="win95-btn btn-bold">Apply IP</button>
+          <button id="modal-btn-redetect-pubip" type="button" class="win95-btn">Re-detect IP</button>
+          <div class="flex-spacer"></div>
+          <button id="modal-btn-close-pubip" type="button" class="win95-btn">Close</button>
         </div>
       </div>
     </div>

@@ -4,9 +4,12 @@ mod tests {
     use crate::modules::editor::{
         extract_exe_from_shell_command, resolve_preferred_text_editor_from_candidates,
     };
+    use crate::modules::tomcat_manager::{
+        activate_tomcat_users, apply_public_ip_with_value, inspect_tomcat_config, preview_public_ip,
+    };
     use crate::modules::web_config::{
-        derive_eclipse_tomcat_runtime_name, extract_web_xml_property_dir, inspect_web_project,
-        run_web_auto_config, WebAutoConfigRequest,
+        derive_eclipse_tomcat_runtime_name, detect_java_env, extract_web_xml_property_dir,
+        inspect_web_project, run_web_auto_config, WebAutoConfigRequest,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -167,7 +170,10 @@ mod tests {
             portal_domain: Some("http://localhost:8080".to_string()),
             tomcat_root: Some(tomcat_dir.to_string_lossy().to_string()),
             tomcat_runtime_name: Some("Apache Tomcat v11.0".to_string()),
+            log_dir: None,
             property_dir: None,
+            propertie_location_dir: None,
+            sync_web_lib_jars: Some(true),
         })
         .unwrap();
 
@@ -226,10 +232,243 @@ mod tests {
             portal_domain: Some("http://localhost:8080".to_string()),
             tomcat_root: Some(tomcat_dir.to_string_lossy().to_string()),
             tomcat_runtime_name: Some("Apache Tomcat v11.0".to_string()),
+            log_dir: None,
             property_dir: None,
+            propertie_location_dir: None,
+            sync_web_lib_jars: Some(true),
         })
         .unwrap();
         assert!(res2.updated_files.is_empty(), "Second run should have 0 updates: {:?}", res2.updated_files);
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_classpath_not_forced_for_web_lib_jars_and_stclib_app_log_detected() {
+        let ws = unique_temp_dir("wh_optin");
+        let tomcat_dir = ws.join("apache-tomcat-11.0.23");
+        fs::create_dir_all(tomcat_dir.join("bin")).unwrap();
+
+        let proj = ws.join("sample-web");
+        let props_dir = proj.join("WebContent").join("WEB-INF").join("properties");
+        let lib_dir = proj.join("WebContent").join("WEB-INF").join("lib");
+        let log_dir = proj.join("log");
+        fs::create_dir_all(&props_dir).unwrap();
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::create_dir_all(&log_dir).unwrap();
+
+        fs::write(lib_dir.join("extra1.jar"), b"j1").unwrap();
+        fs::write(lib_dir.join("extra2.jar"), b"j2").unwrap();
+        fs::write(log_dir.join("stclibApp.log"), b"INFO app started\n").unwrap();
+        fs::write(
+            props_dir.join("stcliblog4j.properties"),
+            format!(
+                "log4j.appender.APP.File = {}/log/stclibApp.log\r\n",
+                proj.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            proj.join(".classpath"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n",
+                "<classpath>\r\n",
+                "\t<classpathentry kind=\"con\" path=\"org.eclipse.jst.server.core.container/org.eclipse.jst.server.tomcat.runtimeTarget/Apache Tomcat v11.0\"/>\r\n",
+                "\t<classpathentry kind=\"con\" path=\"org.eclipse.jst.j2ee.internal.web.container\"/>\r\n",
+                "</classpath>\r\n",
+            ),
+        )
+        .unwrap();
+
+        let insp = inspect_web_project(&proj.to_string_lossy());
+        assert!(insp.has_web_app_container);
+        assert_eq!(insp.web_lib_jar_count, 2);
+        assert!(
+            !insp.classpath_file.needs_fix,
+            ".classpath should not need fix just because WEB-INF/lib has jars"
+        );
+        assert!(insp.stclib_app_log.found);
+        assert!(insp
+            .stclib_app_log
+            .path
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("stclibApp.log"));
+
+        let res = run_web_auto_config(WebAutoConfigRequest {
+            project_path: proj.to_string_lossy().to_string(),
+            tomcat_root: Some(tomcat_dir.to_string_lossy().to_string()),
+            tomcat_runtime_name: Some("Apache Tomcat v11.0".to_string()),
+            sync_web_lib_jars: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!res.updated_files.contains(&".classpath".to_string()));
+        let cp_txt = fs::read_to_string(proj.join(".classpath")).unwrap();
+        assert!(!cp_txt.contains("extra1.jar"));
+
+        let java_env = detect_java_env(Some(&proj.to_string_lossy()));
+        assert!(!java_env.summary_label.is_empty());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_tomcat_inspection_users_roles_url_context_and_sso_rule() {
+        let ws = unique_temp_dir("wh_tc_insp");
+        let tc = ws.join("apache-tomcat-11.0.23");
+        let conf = tc.join("conf");
+        let cat_host = conf.join("Catalina").join("localhost");
+        fs::create_dir_all(&cat_host).unwrap();
+        fs::create_dir_all(tc.join("bin")).unwrap();
+
+        let proj = ws.join("my-web-app");
+        let props = proj.join("WebContent").join("WEB-INF").join("properties");
+        fs::create_dir_all(&props).unwrap();
+
+        fs::write(
+            conf.join("server.xml"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<Server port=\"8005\">\n",
+                "  <Service name=\"Catalina\">\n",
+                "    <!-- <Connector port=\"9999\" protocol=\"HTTP/1.1\"/> -->\n",
+                "    <Connector port=\"8081\" protocol=\"HTTP/1.1\" redirectPort=\"8443\" />\n",
+                "    <Engine name=\"Catalina\" defaultHost=\"localhost\">\n",
+                "      <Host name=\"localhost\" appBase=\"webapps\" />\n",
+                "    </Engine>\n",
+                "  </Service>\n",
+                "</Server>\n",
+            ),
+        )
+        .unwrap();
+
+        // Commented-only tomcat-users.xml with <must-be-changed> placeholder
+        fs::write(
+            conf.join("tomcat-users.xml"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<tomcat-users>\n",
+                "<!--\n",
+                "  <role rolename=\"manager-gui\"/>\n",
+                "  <role rolename=\"admin-gui\"/>\n",
+                "  <user username=\"devadmin\" password=\"<must-be-changed>\" roles=\"manager-gui, admin-gui\"/>\n",
+                "-->\n",
+                "</tomcat-users>\n",
+            ),
+        )
+        .unwrap();
+
+        fs::write(
+            cat_host.join("my-web-app.xml"),
+            format!(
+                "<Context docBase=\"{}\" reloadable=\"true\"/>\n",
+                proj.join("WebContent").to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        // Case 1: ssoclient.properties uses different IP -> MISMATCH
+        fs::write(
+            props.join("ssoclient.properties"),
+            "PortalContextPath=/my-web-app\r\nPortalDomain=http://10.51.162.99:8080\r\n",
+        )
+        .unwrap();
+
+        let tc_before =
+            inspect_tomcat_config(Some(&tc.to_string_lossy()), Some(&proj.to_string_lossy()));
+        assert!(tc_before.valid_tomcat_dir);
+        assert_eq!(tc_before.http_protocol.as_deref(), Some("HTTP/1.1"));
+        assert_eq!(tc_before.http_port.as_deref(), Some("8081"));
+        assert_eq!(tc_before.https_redirect_port.as_deref(), Some("8443"));
+        assert_eq!(tc_before.host_name, "localhost");
+        assert_eq!(
+            tc_before.configured_url.as_deref(),
+            Some("http://localhost:8081")
+        );
+        assert_eq!(
+            tc_before.manager_url.as_deref(),
+            Some("http://localhost:8081/manager/html")
+        );
+        assert_eq!(
+            tc_before.host_manager_url.as_deref(),
+            Some("http://localhost:8081/host-manager/html")
+        );
+        assert!(tc_before.users.is_empty());
+        assert!(tc_before.roles.is_empty());
+        assert!(tc_before.has_commented_users_or_roles);
+        assert!(tc_before.project_loaded_in_context);
+        assert!(!tc_before.sso_mapping_ok);
+        assert_eq!(tc_before.sso_mapping_status, "MISMATCH");
+
+        // inspect_web_project must flag ssoclient_properties due to IP/Host mismatch
+        let web_insp = inspect_web_project(&proj.to_string_lossy());
+        assert!(web_insp.ssoclient_properties.needs_fix);
+        assert!(web_insp
+            .ssoclient_properties
+            .detail
+            .contains("Tomcat SSO rule"));
+
+        // Case 2: Activate commented users & roles
+        let act_msg = activate_tomcat_users(&tc.to_string_lossy()).unwrap();
+        assert!(act_msg.contains("Activated"));
+        let tc_after_act =
+            inspect_tomcat_config(Some(&tc.to_string_lossy()), Some(&proj.to_string_lossy()));
+        assert_eq!(tc_after_act.users.len(), 1);
+        assert_eq!(tc_after_act.users[0].username, "devadmin");
+        assert_eq!(tc_after_act.users[0].password, "tomcat");
+        assert_eq!(
+            tc_after_act.roles,
+            vec!["manager-gui".to_string(), "admin-gui".to_string()]
+        );
+
+        // Case 3: IP-only SSO rule -> localhost matches localhost regardless of port
+        fs::write(
+            props.join("ssoclient.properties"),
+            "PortalContextPath=/my-web-app\r\nPortalDomain=http://localhost:8080\r\n",
+        )
+        .unwrap();
+        let tc_ok =
+            inspect_tomcat_config(Some(&tc.to_string_lossy()), Some(&proj.to_string_lossy()));
+        assert!(tc_ok.sso_mapping_ok);
+        assert_eq!(tc_ok.sso_mapping_status, "OK");
+
+        // Case 3b: Preview Public IP shows old Host/URL & old SSO IP/Domain
+        let prev =
+            preview_public_ip(Some(&proj.to_string_lossy()), Some(&tc.to_string_lossy())).unwrap();
+        assert_eq!(prev.tomcat_old_host, "localhost");
+        assert_eq!(prev.tomcat_old_url, "http://localhost:8081");
+        assert_eq!(prev.sso_old_ip.as_deref(), Some("localhost"));
+        assert_eq!(prev.sso_old_domain.as_deref(), Some("http://localhost:8080"));
+        assert!(prev.available_ips.contains(&"localhost".to_string()));
+
+        // Case 4: Apply Public IP -> updates server.xml Host, Catalina/<ip>, and ssoclient.properties
+        let pub_res = apply_public_ip_with_value(
+            "192.168.0.153",
+            Some(&proj.to_string_lossy()),
+            Some(&tc.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(pub_res.updated_files.contains(&"server.xml".to_string()));
+        assert!(pub_res
+            .updated_files
+            .contains(&"ssoclient.properties".to_string()));
+        assert!(tc
+            .join("conf")
+            .join("Catalina")
+            .join("192.168.0.153")
+            .join("my-web-app.xml")
+            .is_file());
+
+        let tc_pub =
+            inspect_tomcat_config(Some(&tc.to_string_lossy()), Some(&proj.to_string_lossy()));
+        assert_eq!(tc_pub.host_name, "192.168.0.153");
+        assert_eq!(
+            tc_pub.configured_url.as_deref(),
+            Some("http://192.168.0.153:8081")
+        );
+        assert!(tc_pub.sso_mapping_ok);
+        assert_eq!(tc_pub.sso_mapping_status, "OK");
 
         let _ = fs::remove_dir_all(&ws);
     }

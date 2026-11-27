@@ -43,14 +43,33 @@ impl Default for AppSettings {
 }
 
 pub fn get_appdata_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        PathBuf::from(appdata).join("web_helper")
-    } else if let Ok(userprofile) = std::env::var("USERPROFILE") {
-        PathBuf::from(userprofile)
-            .join("AppData")
-            .join("Roaming")
-            .join("web_helper")
-    } else {
+    #[cfg(test)]
+    {
+        return std::env::temp_dir().join("web_helper_test_appdata");
+    }
+    #[cfg(not(test))]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let trimmed = appdata.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("web_helper");
+            }
+        }
+        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_appdata.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("web_helper");
+            }
+        }
+        if let Ok(userprofile) = std::env::var("USERPROFILE") {
+            let trimmed = userprofile.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("web_helper");
+            }
+        }
         PathBuf::from(".").join(".web_helper")
     }
 }
@@ -133,8 +152,15 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     }
     let json_str = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-    fs::write(get_settings_file_path(), json_str)
-        .map_err(|e| format!("Failed to save settings: {}", e))?;
+    let target = get_settings_file_path();
+    let tmp = dir.join("history.json.tmp");
+    if fs::write(&tmp, &json_str).is_ok() {
+        if fs::rename(&tmp, &target).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    fs::write(&target, json_str).map_err(|e| format!("Failed to save settings: {}", e))?;
     Ok(())
 }
 
