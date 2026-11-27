@@ -1,0 +1,783 @@
+/* ==========================================================================
+   WEB HELPER - WIN95 CLASSIC SYSTEM STYLESHEET
+   Matches BATCH HELPER layout, CSS Grid alignment, and Dev Mode controls
+   ========================================================================== */
+
+:root {
+  --win-gray: #c0c0c0;
+  --win-dark: #808080;
+  --win-darker: #0a0a0a;
+  --win-light: #ffffff;
+  --win-blue: #000080;
+  --win-bg-desktop: #808080;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--win-gray);
+  font-family: "MS Sans Serif", "Tahoma", "Segoe UI", Arial, sans-serif;
+  font-size: 11px;
+  color: #000000;
+  user-select: none;
+}
+
+.app-container {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.text-mono {
+  font-family: "Consolas", "Courier New", monospace !important;
+}
+
+/* Buttons & Inputs */
+.win95-btn {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 10px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.win95-btn:disabled {
+  cursor: default;
+  color: #6d6d6d;
+}
+
+.btn-bold {
+  font-weight: bold;
+}
+
+.btn-xs {
+  min-height: 19px;
+  height: 19px;
+  padding: 0 6px;
+  font-size: 10.5px;
+}
+
+.btn-primary-action {
+  background-color: #d9e6ff;
+  min-width: 110px;
+}
+
+/* Multi-Project Tabs Bar */
+.project-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0 2px;
+  border-bottom: 1px solid #808080;
+  flex-shrink: 0;
+  min-height: 25px;
+  overflow: hidden;
+}
+
+.project-tabs-list {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.project-tabs-list::-webkit-scrollbar {
+  display: none;
+}
+
+.project-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  height: 22px;
+  padding: 0 8px;
+  background-color: #b4b4b4;
+  border: 1px solid #808080;
+  border-bottom: none;
+  box-shadow: inset 1px 1px #dfdfdf;
+  cursor: pointer;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.project-tab.active {
+  background-color: var(--win-gray);
+  height: 24px;
+  font-weight: bold;
+  color: #000080;
+  box-shadow: inset 1px 1px #ffffff, inset -1px 0 #404040;
+}
+
+.project-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tab-close {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: bold;
+  cursor: pointer;
+  color: #444444;
+}
+
+.project-tab-close:hover {
+  color: #cc0000;
+}
+
+.btn-add-tab {
+  height: 21px !important;
+  min-height: 21px !important;
+  margin-bottom: 2px;
+  flex-shrink: 0;
+}
+
+/* Fieldset Box */
+.win95-box {
+  margin: 0;
+  padding: 6px 8px 6px 8px;
+  border: 2px groove #ffffff;
+  background-color: var(--win-gray);
+  min-width: 0;
+}
+
+.top-toolbar-box {
+  flex-shrink: 0;
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.toolbar-row:not(:last-child) {
+  margin-bottom: 5px;
+}
+
+.row-label {
+  font-weight: bold;
+  font-size: 11px;
+  white-space: nowrap;
+  width: 68px;
+  flex-shrink: 0;
+}
+
+.toolbar-right-label {
+  width: 68px;
+  margin-left: 0;
+}
+
+.input-path {
+  height: 22px;
+  padding: 2px 6px;
+  font-size: 11px;
+  box-sizing: border-box;
+}
+
+/* Shared 6-column CSS Grid aligning Path, History, and all 6 file path rows */
+.project-path-row,
+.dev-path-row {
+  display: grid;
+  grid-template-columns: 68px minmax(180px, 1.15fr) 118px 68px minmax(160px, 0.85fr) 114px;
+  align-items: center;
+  column-gap: 6px;
+}
+
+.project-path-row .input-path,
+.dev-path-row .input-path {
+  width: 100%;
+  min-width: 0;
+}
+
+.project-path-row .select-history {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+.project-path-row #btn-browse-folder {
+  width: 78px;
+  min-width: 78px;
+  justify-self: start;
+}
+
+.dev-paths-panel {
+  margin-bottom: 5px;
+  padding: 0;
+}
+
+.dev-path-row {
+  margin-bottom: 4px !important;
+}
+
+.dev-path-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dev-path-actions .win95-btn {
+  min-width: 44px;
+  padding: 0 8px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.input-dev-path {
+  background-color: #ffffff;
+  color: #000000;
+}
+
+.input-dev-path.is-missing-path {
+  color: #883333;
+  background-color: #fff8f8;
+}
+
+.dev-path-badge {
+  white-space: nowrap;
+  padding: 2px 5px !important;
+  flex-shrink: 0;
+}
+
+.build-control-row {
+  margin-top: 2px;
+}
+
+.toolbar-spacer {
+  flex: 1 1 auto;
+}
+
+/* History Dropdown */
+.win95-dropdown {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  height: 22px;
+}
+
+.win95-dropdown-trigger {
+  width: 100%;
+  max-width: 100%;
+  height: 22px !important;
+  min-height: 22px !important;
+  padding: 0 4px 0 6px !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  overflow: hidden;
+  background-color: #ffffff !important;
+  box-shadow: inset 1px 1px #0a0a0a, inset -1px -1px #ffffff, inset 2px 2px #808080, inset -2px -2px #dfdfdf !important;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.win95-dropdown-label {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #000000;
+}
+
+.win95-dropdown-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 16px;
+  background-color: var(--win-gray);
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+  font-size: 9px;
+  flex-shrink: 0;
+}
+
+.win95-dropdown-menu {
+  position: absolute;
+  top: 23px;
+  left: 0;
+  width: 100%;
+  min-width: 260px;
+  max-height: 240px;
+  overflow-y: auto;
+  background-color: #ffffff;
+  border: 1px solid #000000;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+  z-index: 9000;
+}
+
+.history-item-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  cursor: pointer;
+  border-bottom: 1px solid #eeeeee;
+}
+
+.history-item-row:hover {
+  background-color: #000080;
+  color: #ffffff;
+}
+
+.history-item-row.active {
+  background-color: #e6ecff;
+  font-weight: bold;
+}
+
+.history-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.history-item-delete {
+  width: 16px !important;
+  height: 16px !important;
+  min-width: 16px !important;
+  padding: 0 !important;
+  font-size: 10px !important;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.history-item-delete:hover {
+  background-color: #cc0000 !important;
+  color: #ffffff !important;
+}
+
+.history-empty-row {
+  padding: 8px 10px;
+  color: #666666;
+  font-style: italic;
+}
+
+/* Main Split Workspace */
+.main-workspace {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  gap: 0;
+  overflow: hidden;
+}
+
+.split-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.config-pane {
+  flex: 0 0 43%;
+  min-width: 310px;
+}
+
+.preview-pane {
+  flex: 1 1 0;
+  min-width: 320px;
+}
+
+.split-resizer {
+  width: 6px;
+  cursor: col-resize;
+  background-color: var(--win-gray);
+  flex-shrink: 0;
+}
+
+.split-resizer:hover,
+.split-resizer.dragging {
+  background-color: #808080;
+}
+
+.col-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: calc(100% - 10px);
+}
+
+.legend-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.config-scroll-area {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.cfg-section {
+  border: 1px solid #808080;
+  box-shadow: inset 1px 1px #ffffff;
+  background-color: #d4d0c8;
+  padding: 6px 8px;
+}
+
+.cfg-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: bold;
+  color: #000080;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+.cfg-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 5px 8px;
+  align-items: center;
+}
+
+.cfg-label {
+  font-weight: bold;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.cfg-input {
+  width: 100%;
+  height: 22px;
+  padding: 2px 6px;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.cfg-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cfg-inline-row .cfg-input {
+  flex: 1 1 0;
+}
+
+.cfg-static-note {
+  background-color: #f5f5f5;
+  border: 1px solid #a0a0a0;
+  padding: 3px 6px;
+  font-size: 10.5px;
+  color: #333333;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Preview Tabs & Code Viewer */
+.preview-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+
+.preview-tab {
+  height: 21px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  border: 1px solid #808080;
+  background-color: #b8b8b8;
+  cursor: pointer;
+}
+
+.preview-tab.active {
+  background-color: #ffffff;
+  color: #000080;
+  font-weight: bold;
+  border-bottom: 2px solid #000080;
+}
+
+.preview-file-path-bar {
+  padding: 3px 6px;
+  margin-bottom: 4px;
+  background-color: #f4f4f4;
+  border: 1px solid #b5b5b5;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: text;
+}
+
+.code-viewer-container {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  background-color: #ffffff;
+  border: 1px solid #808080;
+  box-shadow: inset 1px 1px #0a0a0a;
+  padding: 6px 8px;
+}
+
+.code-viewer-container.theme-dark {
+  background-color: #161b22;
+  color: #e6edf3;
+}
+
+.code-viewer-content {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre;
+  user-select: text;
+}
+
+/* Badges */
+.badge {
+  display: inline-block;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: bold;
+  text-transform: uppercase;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.badge-gray {
+  background-color: #d4d4d4;
+  color: #333333;
+  border: 1px solid #999999;
+}
+
+.badge-green {
+  background-color: #d6f5d6;
+  color: #0a5216;
+  border: 1px solid #2e8b3e;
+}
+
+.badge-yellow {
+  background-color: #fff3cd;
+  color: #664d03;
+  border: 1px solid #c99a06;
+}
+
+.badge-red {
+  background-color: #ffd6d6;
+  color: #8c0000;
+  border: 1px solid #cc2222;
+}
+
+/* Footer */
+.app-footer-bar {
+  flex-shrink: 0;
+  height: 24px;
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 1px;
+  overflow: hidden;
+}
+
+.app-footer-bar > .status-bar-field {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  margin: 0 !important;
+  overflow: hidden;
+  padding: 0 7px !important;
+  gap: 4px;
+}
+
+.footer-clickable {
+  cursor: pointer;
+}
+
+.footer-clickable:hover {
+  background-color: #dfdfdf;
+}
+
+#footer-tomcat-btn {
+  flex: 1.2 1 180px;
+}
+
+#footer-db-btn {
+  flex: 1.2 1 180px;
+}
+
+#footer-db-btn.footer-db-ok {
+  background-color: #d6f5d6;
+  box-shadow: inset 1px 1px #2e8b3e, inset -1px -1px #1e662b;
+}
+
+#footer-db-btn.footer-db-ok .footer-label,
+#footer-db-btn.footer-db-ok .footer-val {
+  color: #0a5216;
+  font-weight: bold;
+}
+
+#footer-db-btn.footer-db-err {
+  background-color: #ffd6d6;
+  box-shadow: inset 1px 1px #cc2222, inset -1px -1px #8c0000;
+}
+
+#footer-db-btn.footer-db-err .footer-label,
+#footer-db-btn.footer-db-err .footer-val {
+  color: #8c0000;
+  font-weight: bold;
+}
+
+#footer-db-btn.footer-db-testing {
+  background-color: #fff4cc;
+  box-shadow: inset 1px 1px #c29b27, inset -1px -1px #9a7714;
+}
+
+#footer-db-btn.footer-db-testing .footer-label,
+#footer-db-btn.footer-db-testing .footer-val {
+  color: #704d00;
+  font-weight: bold;
+}
+
+.footer-pill {
+  flex: 1 1 200px;
+  justify-content: center;
+  font-weight: bold;
+}
+
+.footer-val {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Modals */
+.win95-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9500;
+}
+
+.win95-modal-window {
+  width: 560px;
+  max-width: 92vw;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-small {
+  width: 440px;
+}
+
+.modal-content-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.modal-info-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.modal-info-table td {
+  padding: 3px 4px;
+  vertical-align: middle;
+}
+
+.modal-info-table td.lbl {
+  width: 130px;
+  font-weight: bold;
+  white-space: nowrap;
+}
+
+.path-scroll-box {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  padding: 2px 5px;
+  background-color: #ffffff;
+  border: 1px solid #b8b8b8;
+  user-select: text;
+}
+
+.autoconfig-summary {
+  padding: 6px 8px;
+  background-color: #ffffff;
+  border: 1px solid #808080;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.modal-bottom-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.flex-spacer {
+  flex: 1 1 auto;
+}
+
+.alert-body-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.alert-icon {
+  font-weight: bold;
+  font-size: 14px;
+  color: #000080;
+}
+
+.alert-message {
+  flex: 1 1 0;
+  line-height: 1.45;
+  word-break: break-word;
+  user-select: text;
+}

@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WEB HELPER</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/web-helper-logo.svg" />
+  <link rel="stylesheet" href="./src/98.css" />
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+
+<body>
+  <div class="app-container">
+
+    <!-- 0. MULTI-PROJECT TAB BAR -->
+    <div class="project-tabs-bar">
+      <div id="project-tabs-list" class="project-tabs-list"></div>
+      <button id="btn-add-tab" class="win95-btn btn-add-tab btn-bold" title="Open a new project tab">
+        + New Tab
+      </button>
+    </div>
+
+    <!-- 1. PROJECT TOOLBAR (DEV-ONLY MODE, UNIFIED WITH BATCH HELPER) -->
+    <fieldset id="project-toolbar-box" class="win95-box top-toolbar-box">
+      <legend><b>Project (Web Dev)</b></legend>
+
+      <!-- Row 1: Path & History -->
+      <div class="toolbar-row project-path-row">
+        <label for="project-path-input" class="row-label">Path:</label>
+        <input id="project-path-input" type="text" class="input-path"
+          placeholder="Select or enter Web project directory path..." />
+        <button id="btn-browse-folder" class="win95-btn btn-bold">
+          Browse...
+        </button>
+
+        <label class="row-label toolbar-right-label">History:</label>
+        <div id="history-dropdown" class="win95-dropdown select-history">
+          <button id="btn-history-dropdown" type="button" class="win95-dropdown-trigger"
+            title="Select or remove recent projects">
+            <span id="history-dropdown-label" class="win95-dropdown-label">(No history)</span>
+            <span class="win95-dropdown-arrow">&#9662;</span>
+          </button>
+          <div id="history-dropdown-menu" class="win95-dropdown-menu" style="display: none;"></div>
+        </div>
+      </div>
+
+      <!-- Row 2-4: 6 Config File Paths (Aligned Vertically with Path & History) -->
+      <div id="web-paths-panel" class="dev-paths-panel">
+        <div class="toolbar-row dev-path-row">
+          <label for="path-db" class="row-label" title="database.properties">DB Props:</label>
+          <input id="path-db" type="text" class="input-path input-dev-path" readonly
+            placeholder="Select a Web project directory..." />
+          <div class="dev-path-actions">
+            <span id="badge-db" class="badge badge-gray dev-path-badge">N/A</span>
+            <button id="btn-open-db" type="button" class="win95-btn" disabled>Open</button>
+          </div>
+          <label for="path-sso" class="row-label toolbar-right-label" title="ssoclient.properties">SSO Props:</label>
+          <input id="path-sso" type="text" class="input-path input-dev-path" readonly
+            placeholder="Select a Web project directory..." />
+          <div class="dev-path-actions">
+            <span id="badge-sso" class="badge badge-gray dev-path-badge">N/A</span>
+            <button id="btn-open-sso" type="button" class="win95-btn" disabled>Open</button>
+          </div>
+        </div>
+
+        <div class="toolbar-row dev-path-row">
+          <label for="path-log4j" class="row-label" title="stcliblog4j.properties">Log4j:</label>
+          <input id="path-log4j" type="text" class="input-path input-dev-path" readonly
+            placeholder="Select a Web project directory..." />
+          <div class="dev-path-actions">
+            <span id="badge-log4j" class="badge badge-gray dev-path-badge">N/A</span>
+            <button id="btn-open-log4j" type="button" class="win95-btn" disabled>Open</button>
+          </div>
+          <label for="path-webxml" class="row-label toolbar-right-label" title="WEB-INF/web.xml">web.xml:</label>
+          <input id="path-webxml" type="text" class="input-path input-dev-path" readonly
+            placeholder="Select a Web project directory..." />
+          <div class="dev-path-actions">
+            <span id="badge-webxml" class="badge badge-gray dev-path-badge">N/A</span>
+            <button id="btn-open-webxml" type="button" class="win95-btn" disabled>Open</button>
+          </div>
+        </div>
+
+        <div class="toolbar-row dev-path-row">
+          <label for="path-proploc" class="row-label" title="propertie.location">Prop Loc:</label>
+          <input id="path-proploc" type="text" class="input-path input-dev-path" readonly
+            placeholder="Select a Web project directory..." />
+          <div class="dev-path-actions">
+            <span id="badge-proploc" class="badge badge-gray dev-path-badge">N/A</span>
+            <button id="btn-open-proploc" type="button" class="win95-btn" disabled>Open</button>
+          </div>
+          <label for="path-classpath" class="row-label toolbar-right-label" title=".classpath">.classpath:</label>
+          <input id="path-classpath" type="text" class="input-path input-dev-path" readonly
+            placeholder="Select a Web project directory..." />
+          <div class="dev-path-actions">
+            <span id="badge-classpath" class="badge badge-gray dev-path-badge">N/A</span>
+            <button id="btn-open-classpath" type="button" class="win95-btn" disabled>Open</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row 5: Quick Action Bar -->
+      <div class="toolbar-row build-control-row">
+        <button id="btn-auto-config" class="win95-btn btn-primary-action btn-bold" disabled
+          title="Apply Auto Config to all 6 Web configuration files">
+          Auto Config
+        </button>
+        <button id="btn-rescan-project" class="win95-btn" disabled
+          title="Re-scan all 6 configuration files and WEB-INF/lib JARs">
+          Re-scan
+        </button>
+        <button id="btn-open-project-dir" class="win95-btn" disabled
+          title="Open Web project folder in Windows Explorer">
+          Open Project Folder
+        </button>
+        <span id="badge-overall-status" class="badge badge-gray">READY</span>
+
+        <div class="toolbar-spacer"></div>
+        <span id="web-lib-summary-badge" class="badge badge-gray"
+          title="JAR files in WebContent/WEB-INF/lib vs .classpath">
+          WEB-INF/lib: 0 JARs
+        </span>
+      </div>
+    </fieldset>
+
+    <!-- 2. MAIN WORKSPACE: LEFT AUTO-CONFIG VALUES (42%) + RIGHT FILE PREVIEW & LOGS (58%) -->
+    <div id="main-split-container" class="main-workspace split-container">
+
+      <!-- LEFT: QUICK AUTO CONFIG PARAMETERS -->
+      <fieldset id="left-config-pane" class="win95-box split-col config-pane">
+        <legend class="col-legend">
+          <span>Auto Config Settings (6 Files)</span>
+          <div class="legend-actions">
+            <button id="btn-reset-defaults" class="win95-btn btn-xs"
+              title="Reset Database and SSO defaults to standard values">
+              Reset Defaults
+            </button>
+          </div>
+        </legend>
+
+        <div class="config-scroll-area">
+          <!-- 1. Database -->
+          <div class="cfg-section">
+            <div class="cfg-section-header">
+              <span>1. database.properties</span>
+              <span id="cfg-status-db" class="badge badge-gray">N/A</span>
+            </div>
+            <div class="cfg-grid">
+              <label for="input-db-host" class="cfg-label">DB Host:</label>
+              <input id="input-db-host" type="text" class="cfg-input text-mono" value="10.51.162.54\YSZY_UT" />
+              <label for="input-db-name" class="cfg-label">Database:</label>
+              <input id="input-db-name" type="text" class="cfg-input text-mono" value="UT_013" />
+              <label for="input-db-user" class="cfg-label">User:</label>
+              <input id="input-db-user" type="text" class="cfg-input text-mono" value="UT_013" />
+              <label for="input-db-password" class="cfg-label">Password:</label>
+              <input id="input-db-password" type="text" class="cfg-input text-mono" value="UT_013" />
+            </div>
+          </div>
+
+          <!-- 2. SSO Client -->
+          <div class="cfg-section">
+            <div class="cfg-section-header">
+              <span>2. ssoclient.properties</span>
+              <span id="cfg-status-sso" class="badge badge-gray">N/A</span>
+            </div>
+            <div class="cfg-grid">
+              <label for="input-sso-context" class="cfg-label">PortalContextPath:</label>
+              <input id="input-sso-context" type="text" class="cfg-input text-mono" value="/mdw_corepkgshiire-web" />
+              <label for="input-sso-domain" class="cfg-label">PortalDomain:</label>
+              <input id="input-sso-domain" type="text" class="cfg-input text-mono" value="http://localhost:8080" />
+            </div>
+          </div>
+
+          <!-- 3-5. Log4j / web.xml / propertie.location -->
+          <div class="cfg-section">
+            <div class="cfg-section-header">
+              <span>3-5. Log4j / web.xml / propertie.location</span>
+              <span id="cfg-status-paths" class="badge badge-gray">N/A</span>
+            </div>
+            <div class="cfg-grid">
+              <label for="input-log-dir" class="cfg-label"
+                title="stclibSys.log, stclibApp.log, stclib.log, batch.log target folder">Local log/ dir:</label>
+              <input id="input-log-dir" type="text" class="cfg-input text-mono" readonly
+                placeholder="Auto resolved from project path" />
+              <label for="input-property-dir" class="cfg-label"
+                title="web.xml property-dir &amp; propertie.location target folder">property-dir:</label>
+              <input id="input-property-dir" type="text" class="cfg-input text-mono"
+                placeholder="{project}/WebContent/WEB-INF/properties" />
+            </div>
+          </div>
+
+          <!-- 6. Tomcat & Classpath -->
+          <div class="cfg-section">
+            <div class="cfg-section-header">
+              <span>6. .classpath (Tomcat &amp; WEB-INF/lib)</span>
+              <span id="cfg-status-classpath" class="badge badge-gray">N/A</span>
+            </div>
+            <div class="cfg-grid">
+              <label for="input-tomcat-root" class="cfg-label">Tomcat Path:</label>
+              <div class="cfg-inline-row">
+                <input id="input-tomcat-root" type="text" class="cfg-input text-mono"
+                  placeholder="Select local Apache Tomcat folder..." />
+                <button id="btn-browse-tomcat" type="button" class="win95-btn btn-xs">Browse...</button>
+              </div>
+              <label for="input-tomcat-runtime" class="cfg-label">Tomcat Runtime:</label>
+              <input id="input-tomcat-runtime" type="text" class="cfg-input text-mono" value="Apache Tomcat v11.0" />
+              <label class="cfg-label">Missing Libs:</label>
+              <div id="missing-libs-note" class="cfg-static-note text-mono">No project selected.</div>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+
+      <div id="main-split-resizer" class="split-resizer" title="Drag to resize panes"></div>
+
+      <!-- RIGHT: FILE VIEWER & AUTO CONFIG LOG -->
+      <fieldset id="right-preview-pane" class="win95-box split-col preview-pane">
+        <legend class="col-legend">
+          <span id="preview-pane-title">File Preview</span>
+          <div class="legend-actions">
+            <button id="btn-toggle-theme" class="win95-btn btn-xs" title="Toggle Light/Dark theme">
+              Dark
+            </button>
+            <button id="btn-open-active-file" class="win95-btn btn-xs" disabled
+              title="Open file in Sakura / Notepad++ / Notepad">
+              Open in Editor
+            </button>
+          </div>
+        </legend>
+
+        <div class="preview-tabs-bar" id="preview-tabs-bar">
+          <button class="preview-tab active" data-key="database_properties">database.properties</button>
+          <button class="preview-tab" data-key="ssoclient_properties">ssoclient.properties</button>
+          <button class="preview-tab" data-key="stcliblog4j_properties">stcliblog4j.properties</button>
+          <button class="preview-tab" data-key="web_xml">web.xml</button>
+          <button class="preview-tab" data-key="propertie_location">propertie.location</button>
+          <button class="preview-tab" data-key="classpath_file">.classpath</button>
+          <button class="preview-tab" data-key="activity_log">Activity Log</button>
+        </div>
+
+        <div id="preview-file-path-bar" class="preview-file-path-bar text-mono">
+          Select a project directory to inspect files.
+        </div>
+
+        <div id="code-viewer-container" class="code-viewer-container">
+          <pre id="code-viewer-content" class="code-viewer-content text-mono">Select a Web project directory above to inspect all 6 configuration files.</pre>
+        </div>
+      </fieldset>
+    </div>
+
+    <!-- 3. FOOTER STATUS BAR -->
+    <div class="status-bar app-footer-bar">
+      <div id="footer-tomcat-btn" class="status-bar-field footer-clickable"
+        title="Click to select local Apache Tomcat folder">
+        <span class="footer-label"><b>Tomcat:</b></span>
+        <span id="footer-tomcat-val" class="footer-val">Not detected</span>
+      </div>
+
+      <div id="footer-db-btn" class="status-bar-field footer-clickable"
+        title="Click to inspect &amp; test Database connection from database.properties">
+        <span class="footer-label"><b>DB:</b></span>
+        <span id="footer-db-val" class="footer-val">N/A</span>
+      </div>
+
+      <div class="status-bar-field footer-pill">
+        <span id="footer-status-text">Ready</span>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- MODAL 1: DATABASE INFO & TEST CONNECTION -->
+  <div id="modal-db" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window">
+      <div class="title-bar">
+        <div class="title-bar-text">Database Configuration &amp; Connection Test</div>
+        <div class="title-bar-controls">
+          <button aria-label="Close" id="btn-close-modal-db"></button>
+        </div>
+      </div>
+      <div class="window-body modal-content-box">
+        <table class="modal-info-table">
+          <tr><td class="lbl">Status:</td><td id="modal-db-status">-</td></tr>
+          <tr><td class="lbl">DB Type / Driver:</td><td id="modal-db-driver">-</td></tr>
+          <tr><td class="lbl">Server / Instance:</td><td id="modal-db-server" class="text-mono">-</td></tr>
+          <tr><td class="lbl">Database:</td><td id="modal-db-name" class="text-mono">-</td></tr>
+          <tr><td class="lbl">User:</td><td id="modal-db-user" class="text-mono">-</td></tr>
+          <tr>
+            <td class="lbl">Password:</td>
+            <td>
+              <span id="modal-db-password" class="text-mono">-</span>
+              <button id="modal-btn-toggle-db-pwd" class="win95-btn btn-xs" style="display: none;">Show</button>
+            </td>
+          </tr>
+          <tr>
+            <td class="lbl">JDBC URL:</td>
+            <td><div id="modal-db-url" class="path-scroll-box text-mono">-</div></td>
+          </tr>
+          <tr>
+            <td class="lbl">database.properties:</td>
+            <td><div id="modal-db-prop-file" class="path-scroll-box text-mono">-</div></td>
+          </tr>
+        </table>
+        <div id="modal-db-test-result" class="autoconfig-summary" style="display: none;"></div>
+        <div class="modal-bottom-bar">
+          <button id="modal-btn-test-db" class="win95-btn btn-bold" disabled>Test Connection</button>
+          <button id="modal-btn-open-db-prop" class="win95-btn" disabled>Open File</button>
+          <div class="flex-spacer"></div>
+          <button id="modal-btn-close-db" class="win95-btn">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: WIN95 ALERT -->
+  <div id="alert-modal" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window modal-small">
+      <div class="title-bar">
+        <div class="title-bar-text" id="alert-title">Notice</div>
+        <div class="title-bar-controls">
+          <button aria-label="Close" id="btn-close-alert"></button>
+        </div>
+      </div>
+      <div class="window-body modal-content-box">
+        <div class="alert-body-row">
+          <span id="alert-icon" class="alert-icon">[i]</span>
+          <div id="alert-message" class="alert-message"></div>
+        </div>
+        <div class="modal-bottom-bar">
+          <div class="flex-spacer"></div>
+          <button id="btn-ok-alert" class="win95-btn btn-bold">OK</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+
+</html>
