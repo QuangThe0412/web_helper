@@ -1523,13 +1523,29 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
   }
 
   if (chipsWrap) {
-    const ips = preview.available_ips || [];
-    chipsWrap.innerHTML = ips
-      .map((ip) => {
-        const cls = ip === activeTarget ? ' is-active' : '';
-        return `<button type="button" class="win95-btn btn-xs pubip-chip-btn${cls}" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`;
-      })
-      .join('');
+    const ifaces = preview.interfaces || [];
+    if (ifaces.length > 0) {
+      chipsWrap.innerHTML = ifaces
+        .map((iface) => {
+          const activeCls = iface.ip === activeTarget ? ' is-active' : '';
+          const virtCls = iface.is_virtual ? ' is-virtual' : '';
+          const prefix = iface.is_virtual ? '[Virtual] ' : '';
+          const label =
+            iface.ip === 'localhost'
+              ? 'localhost'
+              : `${prefix}${iface.interface_name}: ${iface.ip}`;
+          return `<button type="button" class="win95-btn btn-xs pubip-chip-btn${activeCls}${virtCls}" data-ip="${escapeHtml(iface.ip)}" title="${escapeHtml(iface.interface_name)} (${escapeHtml(iface.ip)})">${escapeHtml(label)}</button>`;
+        })
+        .join('');
+    } else {
+      const ips = preview.available_ips || [];
+      chipsWrap.innerHTML = ips
+        .map((ip) => {
+          const cls = ip === activeTarget ? ' is-active' : '';
+          return `<button type="button" class="win95-btn btn-xs pubip-chip-btn${cls}" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`;
+        })
+        .join('');
+    }
   }
 
   const newUrl = formatPreviewUrlForIp(preview.http_scheme, activeTarget, preview.http_port);
@@ -1588,6 +1604,66 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
     newUrl,
     !!preview.sso_found
   );
+
+  // Port listen, Windows Firewall, and netsh portproxy state
+  const ps = preview.port_status || {};
+  const portNum = ps.port || Number(preview.http_port) || 8080;
+  const listenEl = document.getElementById('pubip-port-listen-status');
+  const fwEl = document.getElementById('pubip-fw-status');
+  const openPortBtn = document.getElementById('modal-btn-open-port');
+  const closePortBtn = document.getElementById('modal-btn-close-port');
+  const pfListenIn = document.getElementById('pubip-pf-listen-port');
+  const pfTargetPortIn = document.getElementById('pubip-pf-target-port');
+  const pfBody = document.getElementById('modal-pubip-pf-body');
+
+  if (listenEl) {
+    const badgeCls = !ps.is_listening
+      ? 'badge-yellow'
+      : ps.bound_external
+        ? 'badge-green'
+        : 'badge-red';
+    const badgeTxt = !ps.is_listening
+      ? 'NOT LISTENING'
+      : ps.bound_external
+        ? 'EXTERNAL OK'
+        : 'LOCALHOST ONLY';
+    listenEl.innerHTML = `<span class="badge ${badgeCls}">${badgeTxt}</span> <span class="text-mono">${escapeHtml(ps.listening_detail || `Port ${portNum}`)}</span>`;
+  }
+
+  if (fwEl) {
+    const fwOpen = !!ps.firewall_rule_open;
+    fwEl.innerHTML = `<span class="badge ${fwOpen ? 'badge-green' : 'badge-red'}">${fwOpen ? 'OPEN' : 'CLOSED'}</span> <span class="text-mono">${escapeHtml(ps.firewall_detail || '')}</span>`;
+  }
+  if (openPortBtn) {
+    openPortBtn.textContent = ps.firewall_rule_open ? `Re-open Port ${portNum}` : `Open Port ${portNum}`;
+    openPortBtn.dataset.port = String(portNum);
+  }
+  if (closePortBtn) {
+    closePortBtn.style.display = ps.firewall_rule_open ? 'inline-block' : 'none';
+    closePortBtn.textContent = `Close Port ${portNum}`;
+    closePortBtn.dataset.port = String(portNum);
+  }
+
+  if (pfListenIn && (!pfListenIn.value || targetIpOverride !== null)) {
+    pfListenIn.value = String(portNum);
+  }
+  if (pfTargetPortIn && (!pfTargetPortIn.value || targetIpOverride !== null)) {
+    pfTargetPortIn.value = String(portNum);
+  }
+
+  const pfList = ps.port_forwards || [];
+  if (pfBody) {
+    if (pfList.length === 0) {
+      pfBody.innerHTML = '<tr><td colspan="3">(No active v4tov4 port forward rules)</td></tr>';
+    } else {
+      pfBody.innerHTML = pfList
+        .map(
+          (r) =>
+            `<tr><td class="text-mono">${escapeHtml(r.listen_address)}:${escapeHtml(r.listen_port)}</td><td class="text-mono">${escapeHtml(r.connect_address)}:${escapeHtml(r.connect_port)}</td><td><button type="button" class="win95-btn btn-xs btn-del-pf" data-addr="${escapeHtml(r.listen_address)}" data-port="${escapeHtml(r.listen_port)}">Remove</button></td></tr>`
+        )
+        .join('');
+    }
+  }
 }
 
 function setPublicIpModalLoading(isLoading, text = '') {
@@ -1596,15 +1672,23 @@ function setPublicIpModalLoading(isLoading, text = '') {
   const applyBtn = document.getElementById('modal-btn-apply-pubip');
   const redetectBtn = document.getElementById('modal-btn-redetect-pubip');
   const targetInput = document.getElementById('modal-pubip-target');
+  const openPortBtn = document.getElementById('modal-btn-open-port');
+  const closePortBtn = document.getElementById('modal-btn-close-port');
+  const addPfBtn = document.getElementById('modal-btn-add-pf');
 
   if (bar) bar.style.display = isLoading ? 'flex' : 'none';
   if (txt && text) txt.textContent = text;
   if (applyBtn) applyBtn.disabled = !!isLoading;
   if (redetectBtn) redetectBtn.disabled = !!isLoading;
   if (targetInput) targetInput.disabled = !!isLoading;
-  document.querySelectorAll('#modal-pubip-chips .pubip-chip-btn').forEach((b) => {
-    b.disabled = !!isLoading;
-  });
+  if (openPortBtn) openPortBtn.disabled = !!isLoading;
+  if (closePortBtn) closePortBtn.disabled = !!isLoading;
+  if (addPfBtn) addPfBtn.disabled = !!isLoading;
+  document
+    .querySelectorAll('#modal-pubip-chips .pubip-chip-btn, #modal-pubip-pf-body .btn-del-pf')
+    .forEach((b) => {
+      b.disabled = !!isLoading;
+    });
 }
 
 async function openPublicIpModal(resetResult = true) {
@@ -1833,6 +1917,76 @@ window.addEventListener('DOMContentLoaded', async () => {
     const chip = e.target.closest ? e.target.closest('.pubip-chip-btn') : null;
     if (!chip || !chip.dataset.ip || !lastPublicIpPreview) return;
     renderPublicIpModalPreview(lastPublicIpPreview, chip.dataset.ip);
+  });
+
+  const runNetworkHelperAction = async (loadingText, fn) => {
+    const resultEl = document.getElementById('modal-pubip-result');
+    setPublicIpModalLoading(true, loadingText);
+    try {
+      const msg = await fn();
+      const tab = getActiveTab();
+      const tcPath = getCurrentTomcatPathForAction();
+      const updatedPreview = await invoke('preview_public_ip', {
+        projectPath: (tab && tab.projectPath) || null,
+        tomcatPath: tcPath || null,
+      }).catch(() => null);
+      if (updatedPreview) {
+        renderPublicIpModalPreview(updatedPreview, null);
+      }
+      if (resultEl) {
+        resultEl.style.display = 'block';
+        resultEl.innerHTML = `<span class="badge badge-green">OK</span> ${escapeHtml(String(msg))}`;
+      }
+      if (tab) appendTabLog(tab, String(msg));
+    } catch (err) {
+      if (resultEl) {
+        resultEl.style.display = 'block';
+        resultEl.innerHTML = `<span class="badge badge-red">ERROR</span> ${escapeHtml(String(err))}`;
+      }
+    } finally {
+      setPublicIpModalLoading(false);
+    }
+  };
+
+  document.getElementById('modal-btn-open-port').addEventListener('click', () => {
+    const btn = document.getElementById('modal-btn-open-port');
+    const port = Number(btn?.dataset.port || document.getElementById('pubip-pf-listen-port')?.value || 8080);
+    void runNetworkHelperAction(
+      `Opening Windows Firewall TCP port ${port} (Approve UAC prompt if shown)...`,
+      () => invoke('open_firewall_port', { port })
+    );
+  });
+  document.getElementById('modal-btn-close-port').addEventListener('click', () => {
+    const btn = document.getElementById('modal-btn-close-port');
+    const port = Number(btn?.dataset.port || document.getElementById('pubip-pf-listen-port')?.value || 8080);
+    void runNetworkHelperAction(
+      `Closing Windows Firewall rule for TCP port ${port} (Approve UAC prompt if shown)...`,
+      () => invoke('close_firewall_port', { port })
+    );
+  });
+  document.getElementById('modal-btn-add-pf').addEventListener('click', () => {
+    const listenPort = Number(document.getElementById('pubip-pf-listen-port')?.value || 0);
+    const connectAddress = (document.getElementById('pubip-pf-target-ip')?.value || '127.0.0.1').trim();
+    const connectPort = Number(document.getElementById('pubip-pf-target-port')?.value || 0);
+    if (!listenPort || !connectPort) {
+      showAlert('Port Forward', 'Please enter valid Listen and Target ports (1-65535).', '[!]');
+      return;
+    }
+    void runNetworkHelperAction(
+      `Adding Port Forward 0.0.0.0:${listenPort} -> ${connectAddress}:${connectPort} (Approve UAC)...`,
+      () => invoke('add_port_forward', { listenPort, connectAddress, connectPort })
+    );
+  });
+  document.getElementById('modal-pubip-pf-body').addEventListener('click', (e) => {
+    const delBtn = e.target.closest ? e.target.closest('.btn-del-pf') : null;
+    if (!delBtn) return;
+    const listenAddress = delBtn.dataset.addr || '0.0.0.0';
+    const listenPort = Number(delBtn.dataset.port || 0);
+    if (!listenPort) return;
+    void runNetworkHelperAction(
+      `Removing Port Forward ${listenAddress}:${listenPort} (Approve UAC)...`,
+      () => invoke('remove_port_forward', { listenAddress, listenPort })
+    );
   });
 
   // Subscribe to live Tomcat CMD events and sync initial state

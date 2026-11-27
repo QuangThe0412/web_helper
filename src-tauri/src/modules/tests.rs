@@ -5,7 +5,8 @@ mod tests {
         extract_exe_from_shell_command, resolve_preferred_text_editor_from_candidates,
     };
     use crate::modules::tomcat_manager::{
-        activate_tomcat_users, apply_public_ip_with_value, inspect_tomcat_config, preview_public_ip,
+        activate_tomcat_users, apply_public_ip_with_value, inspect_tomcat_config,
+        parse_netstat_listening_for_port, parse_portproxy_output, preview_public_ip,
     };
     use crate::modules::web_config::{
         derive_eclipse_tomcat_runtime_name, detect_java_env, extract_web_xml_property_dir,
@@ -433,7 +434,7 @@ mod tests {
         assert!(tc_ok.sso_mapping_ok);
         assert_eq!(tc_ok.sso_mapping_status, "OK");
 
-        // Case 3b: Preview Public IP shows old Host/URL & old SSO IP/Domain
+        // Case 3b: Preview Public IP shows old Host/URL & old SSO IP/Domain + port status
         let prev =
             preview_public_ip(Some(&proj.to_string_lossy()), Some(&tc.to_string_lossy())).unwrap();
         assert_eq!(prev.tomcat_old_host, "localhost");
@@ -441,6 +442,28 @@ mod tests {
         assert_eq!(prev.sso_old_ip.as_deref(), Some("localhost"));
         assert_eq!(prev.sso_old_domain.as_deref(), Some("http://localhost:8080"));
         assert!(prev.available_ips.contains(&"localhost".to_string()));
+        assert!(!prev.interfaces.is_empty());
+        assert_eq!(prev.port_status.port, 8081);
+
+        let (binds, ext) = parse_netstat_listening_for_port(
+            "  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       1234\r\n  TCP    127.0.0.1:8081         0.0.0.0:0              LISTENING       5678\r\n",
+            8080,
+        );
+        assert_eq!(binds, vec!["0.0.0.0".to_string()]);
+        assert!(ext);
+        let (binds_local, ext_local) = parse_netstat_listening_for_port(
+            "  TCP    127.0.0.1:8081         0.0.0.0:0              LISTENING       5678\r\n",
+            8081,
+        );
+        assert_eq!(binds_local, vec!["127.0.0.1".to_string()]);
+        assert!(!ext_local);
+
+        let pf_rules = parse_portproxy_output(
+            "Listen on ipv4: Connect to ipv4:\nAddress Port Address Port\n0.0.0.0 1435 172.16.0.196 1435\n",
+        );
+        assert_eq!(pf_rules.len(), 1);
+        assert_eq!(pf_rules[0].listen_port, "1435");
+        assert_eq!(pf_rules[0].connect_address, "172.16.0.196");
 
         // Case 4: Apply Public IP -> updates server.xml Host, Catalina/<ip>, and ssoclient.properties
         let pub_res = apply_public_ip_with_value(
@@ -471,6 +494,71 @@ mod tests {
         assert_eq!(tc_pub.sso_mapping_status, "OK");
 
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_comma_separated_database_properties_inspect_and_auto_config() {
+        let proj = unique_temp_dir("wh_csv_db");
+        let props = proj.join("WebContent").join("WEB-INF").join("properties");
+        fs::create_dir_all(&props).unwrap();
+
+        let db_prop_file = props.join("database.properties");
+        fs::write(
+            &db_prop_file,
+            concat!(
+                "database_name,rbsite_ora\r\n",
+                "driver,com.microsoft.sqlserver.jdbc.SQLServerDriver\r\n",
+                "url,jdbc:sqlserver://172.16.0.233\\MDACT01UT;integratedSecurity=false;databaseName=MDACT026;selectMethod=direct;sendStringParametersAsUnicode=false\r\n",
+                "user,sa\r\n",
+                "pswd,mdadmin01#\r\n",
+            ),
+        )
+        .unwrap();
+
+        let info = inspect_database_config_web(&proj.to_string_lossy());
+        assert!(info.found);
+        assert_eq!(info.db_type, "SQL Server");
+        assert_eq!(
+            info.driver.as_deref(),
+            Some("com.microsoft.sqlserver.jdbc.SQLServerDriver")
+        );
+        assert_eq!(info.database_name_alias.as_deref(), Some("rbsite_ora"));
+        assert_eq!(
+            info.effective_server.as_deref(),
+            Some("172.16.0.233\\MDACT01UT")
+        );
+        assert_eq!(info.database.as_deref(), Some("MDACT026"));
+        assert_eq!(info.user.as_deref(), Some("sa"));
+        assert_eq!(info.password.as_deref(), Some("mdadmin01#"));
+        assert_eq!(info.summary_label, "MDACT026 (172.16.0.233\\MDACT01UT)");
+
+        let res = run_web_auto_config(WebAutoConfigRequest {
+            project_path: proj.to_string_lossy().to_string(),
+            db_host: Some("10.51.162.54\\YSZY_UT".to_string()),
+            db_name: Some("UT_013".to_string()),
+            db_user: Some("UT_013".to_string()),
+            db_password: Some("UT_013".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(res
+            .updated_files
+            .contains(&"database.properties".to_string()));
+
+        let updated_txt = fs::read_to_string(&db_prop_file).unwrap();
+        assert!(updated_txt.contains("url,jdbc:sqlserver://10.51.162.54\\YSZY_UT;"));
+        assert!(updated_txt.contains("databaseName=UT_013"));
+        assert!(updated_txt.contains("user,UT_013"));
+        assert!(updated_txt.contains("pswd,UT_013"));
+
+        let info2 = inspect_database_config_web(&proj.to_string_lossy());
+        assert_eq!(
+            info2.effective_server.as_deref(),
+            Some("10.51.162.54\\YSZY_UT")
+        );
+        assert_eq!(info2.database.as_deref(), Some("UT_013"));
+
+        let _ = fs::remove_dir_all(&proj);
     }
 
     #[test]

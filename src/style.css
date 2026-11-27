@@ -1122,7 +1122,7 @@ body {
 
 /* Public IP Modal */
 .modal-pubip-window {
-  width: 620px;
+  width: 660px;
   max-width: calc(100vw - 32px);
 }
 
@@ -1138,6 +1138,33 @@ body {
   color: #000080 !important;
   text-shadow: 0 0 #000080 !important;
   font-weight: bold;
+}
+
+.pubip-chip-btn.is-virtual {
+  color: #666666 !important;
+  text-shadow: none !important;
+  font-style: italic;
+}
+
+.pubip-pf-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cfg-input-port {
+  width: 64px !important;
+  flex: 0 0 64px;
+}
+
+.cfg-input-ip {
+  width: 112px !important;
+  flex: 0 1 112px;
+}
+
+.pubip-pf-box {
+  max-height: 92px;
 }
 
 .pubip-old-val {

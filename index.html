@@ -673,6 +673,55 @@
         <div class="pubip-note">
           Note: database.properties (DB Server IP) is NOT modified.
         </div>
+
+        <div class="tomcat-section-header">
+          <span>Open Port &amp; Port Forward (External Access)</span>
+        </div>
+        <table class="modal-info-table">
+          <tr>
+            <td class="lbl">Port Listen:</td>
+            <td id="pubip-port-listen-status">-</td>
+          </tr>
+          <tr>
+            <td class="lbl">Firewall:</td>
+            <td>
+              <div class="pubip-pf-row">
+                <span id="pubip-fw-status">-</span>
+                <button id="modal-btn-open-port" type="button" class="win95-btn btn-xs btn-bold">Open Port</button>
+                <button id="modal-btn-close-port" type="button" class="win95-btn btn-xs" style="display: none;">Close Port</button>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td class="lbl">Port Forward:</td>
+            <td>
+              <div class="pubip-pf-row">
+                <span>0.0.0.0 :</span>
+                <input id="pubip-pf-listen-port" type="number" min="1" max="65535" class="cfg-input cfg-input-port text-mono" placeholder="8080" />
+                <span>-&gt;</span>
+                <input id="pubip-pf-target-ip" type="text" class="cfg-input cfg-input-ip text-mono" value="127.0.0.1" placeholder="127.0.0.1" />
+                <span>:</span>
+                <input id="pubip-pf-target-port" type="number" min="1" max="65535" class="cfg-input cfg-input-port text-mono" placeholder="8080" />
+                <button id="modal-btn-add-pf" type="button" class="win95-btn btn-xs btn-bold">Forward</button>
+              </div>
+            </td>
+          </tr>
+        </table>
+        <div class="tomcat-subtable-box pubip-pf-box">
+          <table class="tomcat-subtable">
+            <thead>
+              <tr>
+                <th style="width: 38%;">Listen (External)</th>
+                <th style="width: 44%;">Forward Target</th>
+                <th style="width: 18%;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="modal-pubip-pf-body">
+              <tr><td colspan="3">(No port forward rules)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
         <div id="modal-pubip-result" class="autoconfig-summary" style="display: none;"></div>
         <div class="modal-bottom-bar">
           <button id="modal-btn-apply-pubip" type="button" class="win95-btn btn-bold">Apply IP</button>

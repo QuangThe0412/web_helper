@@ -218,6 +218,44 @@ async fn apply_public_ip(
 }
 
 #[tauri::command]
+async fn open_firewall_port(port: u16) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::tomcat_manager::open_firewall_port(port))
+        .await
+        .map_err(|e| format!("Open firewall port task error: {}", e))?
+}
+
+#[tauri::command]
+async fn close_firewall_port(port: u16) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::close_firewall_port(port)
+    })
+    .await
+    .map_err(|e| format!("Close firewall port task error: {}", e))?
+}
+
+#[tauri::command]
+async fn add_port_forward(
+    listen_port: u16,
+    connect_address: String,
+    connect_port: u16,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::add_port_forward(listen_port, &connect_address, connect_port)
+    })
+    .await
+    .map_err(|e| format!("Add port forward task error: {}", e))?
+}
+
+#[tauri::command]
+async fn remove_port_forward(listen_address: String, listen_port: u16) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::remove_port_forward(&listen_address, listen_port)
+    })
+    .await
+    .map_err(|e| format!("Remove port forward task error: {}", e))?
+}
+
+#[tauri::command]
 async fn open_url_in_browser(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
@@ -406,6 +444,10 @@ pub fn run() {
             get_local_machine_ip,
             preview_public_ip,
             apply_public_ip,
+            open_firewall_port,
+            close_firewall_port,
+            add_port_forward,
+            remove_port_forward,
             open_url_in_browser,
             read_text_file,
             save_text_file,

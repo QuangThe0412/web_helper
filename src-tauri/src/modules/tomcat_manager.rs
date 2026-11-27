@@ -91,9 +91,39 @@ pub struct PublicIpResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkInterfaceIp {
+    pub ip: String,
+    pub interface_name: String,
+    pub is_primary: bool,
+    pub is_virtual: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortForwardRule {
+    pub listen_address: String,
+    pub listen_port: String,
+    pub connect_address: String,
+    pub connect_port: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortNetworkStatus {
+    pub port: u16,
+    pub is_listening: bool,
+    pub bind_addresses: Vec<String>,
+    pub bound_external: bool,
+    pub listening_detail: String,
+    pub firewall_rule_open: bool,
+    pub firewall_detail: String,
+    pub port_forwards: Vec<PortForwardRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicIpPreview {
     pub detected_ip: String,
     pub available_ips: Vec<String>,
+    pub interfaces: Vec<NetworkInterfaceIp>,
+    pub port_status: PortNetworkStatus,
     pub tomcat_found: bool,
     pub tomcat_server_xml: Option<String>,
     pub tomcat_old_host: String,
@@ -1517,7 +1547,15 @@ fn rewrite_server_xml_segment(segment: &str, target_ip: &str) -> (String, bool) 
             out.push_str(&new_tag);
         } else if tag_lower.starts_with("<connector ") || tag_lower.starts_with("<connector\t") {
             if extract_xml_attr(tag, "address").is_some() {
-                let (new_tag, c) = replace_xml_attr_in_tag(tag, "address", target_ip);
+                let bind_addr = if target_ip.eq_ignore_ascii_case("localhost")
+                    || target_ip == "127.0.0.1"
+                {
+                    target_ip
+                } else {
+                    // Bind all interfaces so external machines can connect on the LAN/VPN IP
+                    "0.0.0.0"
+                };
+                let (new_tag, c) = replace_xml_attr_in_tag(tag, "address", bind_addr);
                 if c {
                     changed = true;
                 }
@@ -1573,57 +1611,417 @@ fn replace_url_host_preserving_port_and_path(
     (updated, changed)
 }
 
-/// List non-loopback local IPv4 addresses (primary outbound first) plus `localhost`.
-pub fn list_local_machine_ipv4s() -> Vec<String> {
-    let mut ips = Vec::new();
-    let mut seen = HashSet::new();
+fn is_virtual_interface_name(name: &str) -> bool {
+    let low = name.to_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "docker",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "loopback",
+        "teredo",
+        "isatap",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
 
-    if let Ok(primary) = detect_local_machine_ip() {
-        if seen.insert(primary.to_lowercase()) {
-            ips.push(primary);
-        }
-    }
+/// List all active non-loopback IPv4 interfaces on the machine (labeled, non-virtual first) plus `localhost`.
+pub fn list_network_interface_ips() -> Vec<NetworkInterfaceIp> {
+    let primary_ip = detect_local_machine_ip().ok();
+    let mut items: Vec<NetworkInterfaceIp> = Vec::new();
+    let mut seen = HashSet::new();
 
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let ps = "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } | Select-Object -ExpandProperty IPAddress)";
+        let ps = "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } | ForEach-Object { \"$($_.InterfaceAlias)|$($_.IPAddress)\" }";
         if let Ok(out) = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", ps])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let candidate = line.trim().to_string();
-                if !candidate.is_empty()
-                    && candidate.parse::<std::net::Ipv4Addr>().is_ok()
-                    && seen.insert(candidate.to_lowercase())
+                let trimmed = line.trim();
+                let Some((alias, ip)) = trimmed.split_once('|') else {
+                    continue;
+                };
+                let ip_clean = ip.trim().to_string();
+                let alias_clean = alias.trim().to_string();
+                if ip_clean.is_empty()
+                    || ip_clean.parse::<std::net::Ipv4Addr>().is_err()
+                    || !seen.insert(ip_clean.to_lowercase())
                 {
-                    ips.push(candidate);
+                    continue;
                 }
+                let is_primary = primary_ip
+                    .as_deref()
+                    .map(|p| p.eq_ignore_ascii_case(&ip_clean))
+                    .unwrap_or(false);
+                let is_virtual = is_virtual_interface_name(&alias_clean);
+                items.push(NetworkInterfaceIp {
+                    ip: ip_clean,
+                    interface_name: alias_clean,
+                    is_primary,
+                    is_virtual,
+                });
             }
         }
     }
 
-    if seen.insert("localhost".to_string()) {
-        ips.push("localhost".to_string());
+    if let Some(ref p_ip) = primary_ip {
+        if seen.insert(p_ip.to_lowercase()) {
+            items.push(NetworkInterfaceIp {
+                ip: p_ip.clone(),
+                interface_name: "Primary".to_string(),
+                is_primary: true,
+                is_virtual: false,
+            });
+        }
     }
-    ips
+
+    items.sort_by(|a, b| {
+        a.is_virtual
+            .cmp(&b.is_virtual)
+            .then_with(|| b.is_primary.cmp(&a.is_primary))
+            .then_with(|| a.interface_name.cmp(&b.interface_name))
+    });
+
+    items.push(NetworkInterfaceIp {
+        ip: "localhost".to_string(),
+        interface_name: "Loopback".to_string(),
+        is_primary: false,
+        is_virtual: false,
+    });
+
+    items
 }
 
-/// Build an Old -> New preview for applying the machine IP (or custom host/IP) to Tomcat & SSO.
+pub(crate) fn parse_netstat_listening_for_port(netstat_out: &str, port: u16) -> (Vec<String>, bool) {
+    let target_suffix = format!(":{}", port);
+    let mut bind_addresses = Vec::new();
+    let mut seen = HashSet::new();
+    let mut bound_external = false;
+
+    for line in netstat_out.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        let is_listening = cols
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case("LISTENING"));
+        if !is_listening {
+            continue;
+        }
+        let local_addr = cols[1];
+        if let Some(bind_ip) = local_addr.strip_suffix(&target_suffix) {
+            let clean_ip = bind_ip.trim_matches(|c| c == '[' || c == ']').to_string();
+            if seen.insert(clean_ip.to_lowercase()) {
+                if clean_ip == "0.0.0.0"
+                    || clean_ip == "::"
+                    || (!clean_ip.starts_with("127.") && clean_ip != "::1")
+                {
+                    bound_external = true;
+                }
+                bind_addresses.push(clean_ip);
+            }
+        }
+    }
+
+    (bind_addresses, bound_external)
+}
+
+pub(crate) fn parse_portproxy_output(out: &str) -> Vec<PortForwardRule> {
+    let mut rules = Vec::new();
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() == 4
+            && cols[0].parse::<std::net::Ipv4Addr>().is_ok()
+            && cols[1].parse::<u16>().is_ok()
+            && cols[2].parse::<std::net::Ipv4Addr>().is_ok()
+            && cols[3].parse::<u16>().is_ok()
+        {
+            rules.push(PortForwardRule {
+                listen_address: cols[0].to_string(),
+                listen_port: cols[1].to_string(),
+                connect_address: cols[2].to_string(),
+                connect_port: cols[3].to_string(),
+            });
+        }
+    }
+    rules
+}
+
+fn managed_firewall_rule_name(port: u16) -> String {
+    format!("WebHelper-Tomcat-TCP-{}", port)
+}
+
+/// Inspect TCP listening bindings, Windows Firewall rule, and `netsh portproxy` rules for `port`.
+pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
+    let mut bind_addresses = Vec::new();
+    let mut bound_external = false;
+    let mut firewall_rule_open = false;
+    let mut firewall_detail = format!("No inbound allow rule detected for TCP port {}", port);
+    let mut port_forwards = Vec::new();
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(out) = Command::new("netstat")
+            .args(["-ano", "-p", "tcp"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let (addrs, ext) = parse_netstat_listening_for_port(&txt, port);
+            bind_addresses = addrs;
+            bound_external = ext;
+        }
+
+        let rule_name = managed_firewall_rule_name(port);
+        if let Ok(out) = Command::new("netsh")
+            .args(["advfirewall", "firewall", "show", "rule", &format!("name={}", rule_name)])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let low = txt.to_lowercase();
+            if out.status.success() && low.contains(&rule_name.to_lowercase()) {
+                let enabled_yes = low.contains("enabled:") && low.contains("yes");
+                let action_allow = low.contains("action:") && low.contains("allow");
+                if enabled_yes && action_allow {
+                    firewall_rule_open = true;
+                    firewall_detail = format!("Firewall rule '{}' is OPEN (Allow TCP {})", rule_name, port);
+                } else {
+                    firewall_detail = format!("Firewall rule '{}' exists but is disabled/blocked", rule_name);
+                }
+            }
+        }
+
+        if let Ok(out) = Command::new("netsh")
+            .args(["interface", "portproxy", "show", "v4tov4"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            port_forwards = parse_portproxy_output(&txt);
+        }
+    }
+
+    let is_listening = !bind_addresses.is_empty();
+    let listening_detail = if !is_listening {
+        format!("Port {} is not listening (Tomcat stopped)", port)
+    } else if bound_external {
+        format!(
+            "Listening on {} (External LAN/VPN accessible)",
+            bind_addresses.join(", ")
+        )
+    } else {
+        format!(
+            "Listening on {} ONLY (Localhost only - external hosts blocked)",
+            bind_addresses.join(", ")
+        )
+    };
+
+    PortNetworkStatus {
+        port,
+        is_listening,
+        bind_addresses,
+        bound_external,
+        listening_detail,
+        firewall_rule_open,
+        firewall_detail,
+        port_forwards,
+    }
+}
+
+#[cfg(windows)]
+fn run_elevated_cmd_batch(commands: &[String]) -> Result<(), String> {
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let joined = commands.join(" && ");
+    let arg_list = format!("/C {}", joined).replace('\'', "''");
+    let ps = format!(
+        "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode",
+        arg_list
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to invoke elevated command: {}", e))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Administrator permission (UAC) was cancelled or command failed.".to_string()
+        } else {
+            err
+        });
+    }
+    Ok(())
+}
+
+/// Open an inbound TCP port in Windows Defender Firewall (requests UAC elevation).
+pub fn open_firewall_port(port: u16) -> Result<String, String> {
+    if port == 0 {
+        return Err("Port must be between 1 and 65535.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let rule_name = managed_firewall_rule_name(port);
+        let cmds = vec![
+            format!("netsh advfirewall firewall delete rule name=\"{}\" >nul 2>&1", rule_name),
+            format!(
+                "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=any",
+                rule_name, port
+            ),
+        ];
+        run_elevated_cmd_batch(&cmds)?;
+        let st = inspect_port_network_status(port);
+        if st.firewall_rule_open {
+            Ok(format!("Opened Windows Firewall inbound TCP port {} ({}).", port, rule_name))
+        } else {
+            Err(format!("Command completed but firewall rule '{}' was not detected.", rule_name))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows Firewall management is only supported on Windows.".to_string())
+    }
+}
+
+/// Remove the managed Windows Defender Firewall rule for `port`.
+pub fn close_firewall_port(port: u16) -> Result<String, String> {
+    if port == 0 {
+        return Err("Port must be between 1 and 65535.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let rule_name = managed_firewall_rule_name(port);
+        let cmds = vec![format!(
+            "netsh advfirewall firewall delete rule name=\"{}\"",
+            rule_name
+        )];
+        run_elevated_cmd_batch(&cmds)?;
+        Ok(format!("Closed Windows Firewall rule '{}' (TCP {}).", rule_name, port))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows Firewall management is only supported on Windows.".to_string())
+    }
+}
+
+/// Add a `netsh interface portproxy` v4tov4 rule (listening on `0.0.0.0:<listen_port>`)
+/// and open Windows Firewall for `<listen_port>`.
+pub fn add_port_forward(
+    listen_port: u16,
+    connect_address: &str,
+    connect_port: u16,
+) -> Result<String, String> {
+    if listen_port == 0 || connect_port == 0 {
+        return Err("Ports must be between 1 and 65535.".to_string());
+    }
+    let trimmed = connect_address.trim();
+    let clean_target = if trimmed.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1".to_string()
+    } else if trimmed.parse::<std::net::Ipv4Addr>().is_ok() {
+        trimmed.to_string()
+    } else {
+        return Err(format!(
+            "Invalid target IPv4 address '{}'. Enter a valid IPv4 (e.g. 127.0.0.1).",
+            trimmed
+        ));
+    };
+
+    #[cfg(windows)]
+    {
+        let rule_name = managed_firewall_rule_name(listen_port);
+        let cmds = vec![
+            format!(
+                "netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport={} >nul 2>&1",
+                listen_port
+            ),
+            format!(
+                "netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport={} connectaddress={} connectport={}",
+                listen_port, clean_target, connect_port
+            ),
+            format!("netsh advfirewall firewall delete rule name=\"{}\" >nul 2>&1", rule_name),
+            format!(
+                "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=any",
+                rule_name, listen_port
+            ),
+        ];
+        run_elevated_cmd_batch(&cmds)?;
+        Ok(format!(
+            "Port Forward active: 0.0.0.0:{} -> {}:{} (Firewall TCP {} opened).",
+            listen_port, clean_target, connect_port, listen_port
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Port forwarding via netsh is only supported on Windows.".to_string())
+    }
+}
+
+/// Remove a `netsh interface portproxy` v4tov4 rule.
+pub fn remove_port_forward(listen_address: &str, listen_port: u16) -> Result<String, String> {
+    if listen_port == 0 {
+        return Err("Invalid listen port.".to_string());
+    }
+    let clean_addr = listen_address.trim();
+    if clean_addr.parse::<std::net::Ipv4Addr>().is_err() {
+        return Err(format!("Invalid listen IPv4 address '{}'.", clean_addr));
+    }
+
+    #[cfg(windows)]
+    {
+        let cmds = vec![format!(
+            "netsh interface portproxy delete v4tov4 listenaddress={} listenport={}",
+            clean_addr, listen_port
+        )];
+        run_elevated_cmd_batch(&cmds)?;
+        Ok(format!(
+            "Removed port forward rule {}:{}",
+            clean_addr, listen_port
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Port forwarding via netsh is only supported on Windows.".to_string())
+    }
+}
+
+/// Build an Old -> New preview for applying the machine IP (or custom host/IP) to Tomcat & SSO,
+/// including active machine interfaces and Windows port/firewall/portproxy status.
 pub fn preview_public_ip(
     project_path: Option<&str>,
     tomcat_path: Option<&str>,
 ) -> Result<PublicIpPreview, String> {
-    let detected_ip = detect_local_machine_ip()?;
-    let available_ips = list_local_machine_ipv4s();
+    let interfaces = list_network_interface_ips();
+    let available_ips: Vec<String> = interfaces.iter().map(|i| i.ip.clone()).collect();
+    let detected_ip = interfaces
+        .iter()
+        .find(|i| !i.is_virtual && i.ip != "localhost")
+        .map(|i| i.ip.clone())
+        .or_else(|| detect_local_machine_ip().ok())
+        .ok_or_else(|| "Could not detect an active IPv4 address on this machine.".to_string())?;
+
     let tc_insp = inspect_tomcat_config(tomcat_path, project_path);
 
     let http_port = tc_insp
         .http_port
         .clone()
         .unwrap_or_else(|| "8080".to_string());
+    let http_port_u16 = http_port.parse::<u16>().unwrap_or(8080);
+    let port_status = inspect_port_network_status(http_port_u16);
+
     let http_scheme = tc_insp
         .connectors
         .iter()
@@ -1660,6 +2058,8 @@ pub fn preview_public_ip(
     Ok(PublicIpPreview {
         detected_ip,
         available_ips,
+        interfaces,
+        port_status,
         tomcat_found: tc_insp.valid_tomcat_dir,
         tomcat_server_xml: tc_insp.server_xml_path,
         tomcat_old_host,

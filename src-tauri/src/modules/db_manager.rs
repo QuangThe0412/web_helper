@@ -129,6 +129,28 @@ pub fn encode_utf16le_base64(input: &str) -> String {
     out
 }
 
+fn is_valid_prop_key(k: &str) -> bool {
+    !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// Split a property line supporting both standard `key=value` and STCLib CSV `key,value`.
+pub fn split_property_key_value(line: &str) -> Option<(&str, char, &str)> {
+    let eq_idx = line.find('=');
+    let comma_idx = line.find(',');
+    match (eq_idx, comma_idx) {
+        (Some(ei), Some(ci)) if ci < ei && is_valid_prop_key(line[..ci].trim()) => {
+            Some((&line[..ci], ',', &line[ci + 1..]))
+        }
+        (Some(ei), _) => Some((&line[..ei], '=', &line[ei + 1..])),
+        (None, Some(ci)) if is_valid_prop_key(line[..ci].trim()) => {
+            Some((&line[..ci], ',', &line[ci + 1..]))
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_properties_lowercased(prop_file: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(bytes) = fs::read(prop_file) else {
@@ -141,9 +163,13 @@ pub fn parse_properties_lowercased(prop_file: &Path) -> HashMap<String, String> 
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
             continue;
         }
-        if let Some(eq_idx) = trimmed.find('=') {
-            let key = trimmed[..eq_idx].trim().to_lowercase();
-            let val = unescape_java_property_value(trimmed[eq_idx + 1..].trim());
+        if let Some((key_part, sep, val_part)) = split_property_key_value(trimmed) {
+            let key = key_part.trim().to_lowercase();
+            let val = if sep == ',' {
+                val_part.trim().replace("\\\\", "\\")
+            } else {
+                unescape_java_property_value(val_part.trim())
+            };
             if !key.is_empty() {
                 map.insert(key, val);
             }

@@ -1,6 +1,6 @@
 use crate::modules::db_manager::{
     extract_database_from_jdbc_url, extract_sqlserver_from_jdbc_url, parse_properties_lowercased,
-    unescape_java_property_value,
+    split_property_key_value, unescape_java_property_value,
 };
 use crate::modules::encoding::{
     detect_and_decode_text, detect_xml_declared_encoding, encode_text, escape_properties_value,
@@ -422,7 +422,12 @@ fn escape_properties_host_backslashes(val: &str) -> String {
     escape_properties_backslashes_preserve_slashes(&normalized)
 }
 
-fn rewrite_jdbc_url(raw_url: &str, target_server: &str, target_db: &str) -> String {
+fn rewrite_jdbc_url(
+    raw_url: &str,
+    target_server: &str,
+    target_db: &str,
+    escape_backslashes: bool,
+) -> String {
     let clean_server = target_server.trim().replace('/', "\\");
     let lower = raw_url.to_lowercase();
     let mut updated = raw_url.to_string();
@@ -465,7 +470,11 @@ fn rewrite_jdbc_url(raw_url: &str, target_server: &str, target_db: &str) -> Stri
         }
     }
 
-    escape_properties_backslashes_preserve_slashes(&updated)
+    if escape_backslashes {
+        escape_properties_backslashes_preserve_slashes(&updated)
+    } else {
+        updated
+    }
 }
 
 fn split_server_host_and_instance(server: &str) -> (&str, Option<&str>) {
@@ -1488,6 +1497,8 @@ fn update_database_properties_file(
     let trailing_newline = content.ends_with('\n');
 
     let (host_only, inst_opt) = split_server_host_and_instance(db_host);
+    let content_lower = content.to_lowercase();
+    let has_split_port = content_lower.contains("port=") || content_lower.contains("port,");
     let mut out_lines = Vec::new();
     let mut changed = false;
 
@@ -1497,24 +1508,38 @@ fn update_database_properties_file(
             out_lines.push(raw_line.to_string());
             continue;
         }
-        if let Some(eq_idx) = raw_line.find('=') {
-            let key_raw = &raw_line[..eq_idx];
+        if let Some((key_raw, sep, val_part)) = split_property_key_value(raw_line) {
             let key_trim = key_raw.trim();
             let key_lower = key_trim.to_lowercase();
-            let val_raw = raw_line[eq_idx + 1..].trim();
-            let val_decoded = unescape_java_property_value(val_raw);
+            let val_raw = val_part.trim();
+            let is_csv = sep == ',';
+            let val_decoded = if is_csv {
+                val_raw.replace("\\\\", "\\")
+            } else {
+                unescape_java_property_value(val_raw)
+            };
 
             let desired: Option<String> = if is_db_url_key(&key_lower) {
-                Some(rewrite_jdbc_url(&val_decoded, db_host, db_name))
+                Some(rewrite_jdbc_url(&val_decoded, db_host, db_name, !is_csv))
             } else if is_db_host_key(&key_lower) {
-                let target_h = if inst_opt.is_some() && content.to_lowercase().contains("port=") {
+                let target_h = if inst_opt.is_some() && has_split_port {
                     host_only
                 } else {
                     db_host
                 };
-                Some(escape_properties_host_backslashes(target_h))
+                if is_csv {
+                    Some(target_h.trim().replace('/', "\\"))
+                } else {
+                    Some(escape_properties_host_backslashes(target_h))
+                }
             } else if is_db_port_or_instance_key(&key_lower) {
-                inst_opt.map(|inst| escape_properties_value(inst))
+                inst_opt.map(|inst| {
+                    if is_csv {
+                        inst.trim().to_string()
+                    } else {
+                        escape_properties_value(inst)
+                    }
+                })
             } else if is_db_name_key(&key_lower) {
                 Some(escape_properties_value(db_name.trim()))
             } else if is_db_user_key(&key_lower) {
@@ -1528,7 +1553,7 @@ fn update_database_properties_file(
             if let Some(new_val) = desired {
                 if val_raw != new_val {
                     changed = true;
-                    out_lines.push(format!("{}={}", key_raw, new_val));
+                    out_lines.push(format!("{}{}{}", key_raw, sep, new_val));
                     continue;
                 }
             }
