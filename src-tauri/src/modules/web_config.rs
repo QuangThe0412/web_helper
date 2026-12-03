@@ -2199,6 +2199,25 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         skipped_files.push(".classpath".to_string());
     }
 
+    // 7. Create/Update Tomcat Context XML (conf/Catalina/<host>/<context>.xml)
+    if let Some(ref tc_root) = tomcat_root {
+        match crate::modules::tomcat_manager::ensure_tomcat_context_for_project_with_status(
+            tc_root,
+            &before.project_path,
+            Some(&portal_context_path),
+        ) {
+            Ok((changed, ctx_msg)) => {
+                if changed {
+                    updated_files.push("Tomcat Context".to_string());
+                    changes.push(ctx_msg);
+                }
+            }
+            Err(e) => {
+                changes.push(format!("Tomcat Context skipped: {}", e));
+            }
+        }
+    }
+
     let inspection = inspect_web_project(&before.project_path);
     let message = if changes.is_empty() {
         if skipped_files.is_empty() {

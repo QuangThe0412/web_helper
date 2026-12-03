@@ -1,18 +1,22 @@
 use crate::modules::db_manager::parse_properties_lowercased;
-use crate::modules::encoding::{detect_and_decode_text, detect_xml_declared_encoding, encode_text, escape_properties_value, TextEncoding};
+use crate::modules::encoding::{
+    detect_and_decode_text, detect_xml_declared_encoding, encode_text, escape_properties_value,
+    TextEncoding,
+};
 use crate::modules::settings::{canonicalize_project_display_path, format_display_windows_path};
 use crate::modules::web_config::{
     derive_eclipse_tomcat_runtime_name, detect_java_env, detect_local_tomcat,
     find_properties_dir_file,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::net::{TcpStream, UdpSocket};
+use std::io::{self, BufRead, BufReader};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
@@ -104,6 +108,8 @@ pub struct PortForwardRule {
     pub listen_port: String,
     pub connect_address: String,
     pub connect_port: String,
+    #[serde(default)]
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -653,10 +659,7 @@ pub fn inspect_tomcat_config(
                 if !seen_ctx_files.insert(canon_key) {
                     continue;
                 }
-                let stem = xml_pb
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("app");
+                let stem = xml_pb.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
                 let mut ctx_path = context_path_from_xml_stem(stem);
                 let mut doc_base = None;
                 if let Ok(bytes) = fs::read(&xml_pb) {
@@ -968,7 +971,10 @@ pub fn activate_tomcat_users(tomcat_path: &str) -> Result<String, String> {
     let tc_dir = Path::new(&clean_tc);
     let users_pb = tc_dir.join("conf").join("tomcat-users.xml");
     if !users_pb.is_file() {
-        return Err(format!("tomcat-users.xml not found at {}", users_pb.display()));
+        return Err(format!(
+            "tomcat-users.xml not found at {}",
+            users_pb.display()
+        ));
     }
 
     let bytes = fs::read(&users_pb)
@@ -999,8 +1005,8 @@ pub fn activate_tomcat_users(tomcat_path: &str) -> Result<String, String> {
         };
         let block = &after[..rel_end];
         let block_end = start + 4 + rel_end + 3;
-        let has_role_or_user =
-            !extract_xml_tags(block, "role").is_empty() || !extract_xml_tags(block, "user").is_empty();
+        let has_role_or_user = !extract_xml_tags(block, "role").is_empty()
+            || !extract_xml_tags(block, "user").is_empty();
 
         if has_role_or_user {
             for line in block.lines() {
@@ -1159,10 +1165,146 @@ fn resolve_java_home_for_tomcat() -> Option<String> {
         })
 }
 
+fn decode_windows_cmd_bytes(bytes: &[u8]) -> String {
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
+    let (decoded, _) = detect_and_decode_text(bytes);
+    decoded
+}
+
+/// Create or update `<tomcat>/conf/Catalina/<host>/<context>.xml` (Eclipse Update Context style)
+/// so projects like `mdw_corepkgkaikake-web` or `mdw_corepkgshiire-web` are mounted on Tomcat.
+pub fn ensure_tomcat_context_for_project(
+    tomcat_path: &str,
+    project_path: &str,
+    context_path: Option<&str>,
+) -> Result<String, String> {
+    let (_, msg) =
+        ensure_tomcat_context_for_project_with_status(tomcat_path, project_path, context_path)?;
+    Ok(msg)
+}
+
+pub fn ensure_tomcat_context_for_project_with_status(
+    tomcat_path: &str,
+    project_path: &str,
+    context_path: Option<&str>,
+) -> Result<(bool, String), String> {
+    let tc_clean = tomcat_path.trim().trim_matches('"').replace('\\', "/");
+    let tc_dir = PathBuf::from(tc_clean.trim_end_matches('/').replace('/', "\\"));
+    if !tc_dir.is_dir() {
+        return Err(format!("Tomcat directory does not exist: {}", tomcat_path));
+    }
+
+    let proj_clean = project_path.trim().trim_matches('"').replace('\\', "/");
+    let proj_dir = PathBuf::from(proj_clean.trim_end_matches('/').replace('/', "\\"));
+    if !proj_dir.is_dir() {
+        return Err(format!(
+            "Project directory does not exist: {}",
+            project_path
+        ));
+    }
+
+    let leaf_name = proj_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "webapp".to_string());
+
+    let raw_ctx = context_path
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&leaf_name);
+    let clean_ctx_name = raw_ctx.trim_matches('/');
+    let ctx_path = if clean_ctx_name.is_empty() {
+        format!("/{}", leaf_name)
+    } else {
+        format!("/{}", clean_ctx_name)
+    };
+    let xml_stem = ctx_path.trim_start_matches('/').replace('/', "#");
+    let xml_filename = if xml_stem.is_empty() {
+        "ROOT.xml".to_string()
+    } else {
+        format!("{}.xml", xml_stem)
+    };
+
+    let doc_base_dir = {
+        let wc = proj_dir.join("WebContent");
+        let maven_web = proj_dir.join("src").join("main").join("webapp");
+        if wc.is_dir() {
+            wc
+        } else if maven_web.is_dir() {
+            maven_web
+        } else {
+            proj_dir.clone()
+        }
+    };
+    let doc_base_str = doc_base_dir.to_string_lossy().replace('\\', "/");
+
+    let insp = inspect_tomcat_config(Some(&tc_clean), Some(&proj_clean));
+    let mut host_names = vec![insp.host_name.clone()];
+    if !insp.host_name.eq_ignore_ascii_case("localhost") {
+        host_names.push("localhost".to_string());
+    }
+
+    let xml_body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Context docBase=\"{}\" path=\"{}\" reloadable=\"true\" />\r\n",
+        doc_base_str, ctx_path
+    );
+
+    let mut written_paths = Vec::new();
+    let mut any_changed = false;
+    for host in host_names {
+        let catalina_host_dir = tc_dir.join("conf").join("Catalina").join(&host);
+        fs::create_dir_all(&catalina_host_dir).map_err(|e| {
+            format!(
+                "Failed to create Tomcat context directory {}: {}",
+                catalina_host_dir.display(),
+                e
+            )
+        })?;
+        let ctx_file = catalina_host_dir.join(&xml_filename);
+        let already_same = fs::read_to_string(&ctx_file)
+            .map(|existing| existing == xml_body)
+            .unwrap_or(false);
+        if !already_same {
+            fs::write(&ctx_file, xml_body.as_bytes()).map_err(|e| {
+                format!(
+                    "Failed to write Tomcat context file {}: {}",
+                    ctx_file.display(),
+                    e
+                )
+            })?;
+            any_changed = true;
+        }
+        written_paths.push(ctx_file.to_string_lossy().replace('\\', "/"));
+    }
+
+    Ok((
+        any_changed,
+        format!(
+            "Updated Tomcat Context {} (docBase={}) -> {}",
+            ctx_path,
+            doc_base_str,
+            written_paths.join(", ")
+        ),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TomcatStartedReadyPayload {
+    pub url: String,
+    pub pid: Option<u32>,
+    pub tomcat_path: Option<String>,
+}
+
 fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
     reader: R,
     app: tauri::AppHandle,
     is_err: bool,
+    startup_emitted: Arc<AtomicBool>,
+    base_url: String,
+    pid: u32,
+    tomcat_path: String,
 ) {
     std::thread::spawn(move || {
         let mut br = BufReader::new(reader);
@@ -1179,7 +1321,18 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
                     } else {
                         clean
                     };
+                    let is_startup_done = line.to_lowercase().contains("server startup in");
                     push_cmd_log(Some(&app), line);
+                    if is_startup_done && !startup_emitted.swap(true, Ordering::SeqCst) {
+                        let _ = app.emit(
+                            "tomcat-started-ready",
+                            TomcatStartedReadyPayload {
+                                url: base_url.clone(),
+                                pid: Some(pid),
+                                tomcat_path: Some(tomcat_path.clone()),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -1213,7 +1366,9 @@ pub fn start_tomcat_background(
         .map(|s| s.trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| detect_local_tomcat(""))
-        .ok_or_else(|| "Apache Tomcat folder is not selected. Please select it first.".to_string())?;
+        .ok_or_else(|| {
+            "Apache Tomcat folder is not selected. Please select it first.".to_string()
+        })?;
 
     let tc_dir = PathBuf::from(tc_str.replace('/', "\\"));
     let bin_dir = tc_dir.join("bin");
@@ -1297,11 +1452,28 @@ pub fn start_tomcat_background(
     ));
     let _ = app.emit("tomcat-cmd-status", status.clone());
 
+    let startup_emitted = Arc::new(AtomicBool::new(false));
     if let Some(out) = stdout {
-        spawn_pipe_reader(out, app.clone(), false);
+        spawn_pipe_reader(
+            out,
+            app.clone(),
+            false,
+            Arc::clone(&startup_emitted),
+            url.clone(),
+            pid,
+            tc_str.clone(),
+        );
     }
     if let Some(err) = stderr {
-        spawn_pipe_reader(err, app.clone(), true);
+        spawn_pipe_reader(
+            err,
+            app.clone(),
+            true,
+            Arc::clone(&startup_emitted),
+            url.clone(),
+            pid,
+            tc_str.clone(),
+        );
     }
 
     std::thread::spawn(move || {
@@ -1365,7 +1537,9 @@ pub fn stop_tomcat_background(app: Option<&tauri::AppHandle>) -> Result<TomcatCm
         app,
         format!(
             "[WEB HELPER] Stopping Apache Tomcat (PID {})...",
-            pid_opt.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string())
+            pid_opt
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "?".to_string())
         ),
     );
 
@@ -1547,14 +1721,13 @@ fn rewrite_server_xml_segment(segment: &str, target_ip: &str) -> (String, bool) 
             out.push_str(&new_tag);
         } else if tag_lower.starts_with("<connector ") || tag_lower.starts_with("<connector\t") {
             if extract_xml_attr(tag, "address").is_some() {
-                let bind_addr = if target_ip.eq_ignore_ascii_case("localhost")
-                    || target_ip == "127.0.0.1"
-                {
-                    target_ip
-                } else {
-                    // Bind all interfaces so external machines can connect on the LAN/VPN IP
-                    "0.0.0.0"
-                };
+                let bind_addr =
+                    if target_ip.eq_ignore_ascii_case("localhost") || target_ip == "127.0.0.1" {
+                        target_ip
+                    } else {
+                        // Bind all interfaces so external machines can connect on the LAN/VPN IP
+                        "0.0.0.0"
+                    };
                 let (new_tag, c) = replace_xml_attr_in_tag(tag, "address", bind_addr);
                 if c {
                     changed = true;
@@ -1700,7 +1873,10 @@ pub fn list_network_interface_ips() -> Vec<NetworkInterfaceIp> {
     items
 }
 
-pub(crate) fn parse_netstat_listening_for_port(netstat_out: &str, port: u16) -> (Vec<String>, bool) {
+pub(crate) fn parse_netstat_listening_for_port(
+    netstat_out: &str,
+    port: u16,
+) -> (Vec<String>, bool) {
     let target_suffix = format!(":{}", port);
     let mut bind_addresses = Vec::new();
     let mut seen = HashSet::new();
@@ -1714,9 +1890,7 @@ pub(crate) fn parse_netstat_listening_for_port(netstat_out: &str, port: u16) -> 
         if !cols[0].eq_ignore_ascii_case("TCP") {
             continue;
         }
-        let is_listening = cols
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case("LISTENING"));
+        let is_listening = cols.iter().any(|c| c.eq_ignore_ascii_case("LISTENING"));
         if !is_listening {
             continue;
         }
@@ -1753,23 +1927,51 @@ pub(crate) fn parse_portproxy_output(out: &str) -> Vec<PortForwardRule> {
                 listen_port: cols[1].to_string(),
                 connect_address: cols[2].to_string(),
                 connect_port: cols[3].to_string(),
+                mode: "netsh (Admin)".to_string(),
             });
         }
     }
     rules
 }
 
+struct UserPortForwardEntry {
+    listen_address: String,
+    listen_port: u16,
+    connect_address: String,
+    connect_port: u16,
+    stop_flag: Arc<AtomicBool>,
+}
+
+fn user_port_forwards() -> &'static Mutex<HashMap<String, UserPortForwardEntry>> {
+    static MAP: OnceLock<Mutex<HashMap<String, UserPortForwardEntry>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn managed_firewall_rule_name(port: u16) -> String {
     format!("WebHelper-Tomcat-TCP-{}", port)
 }
 
-/// Inspect TCP listening bindings, Windows Firewall rule, and `netsh portproxy` rules for `port`.
+/// Inspect TCP listening bindings, Windows Firewall rule, and port forward rules for `port`.
 pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
     let mut bind_addresses = Vec::new();
     let mut bound_external = false;
     let mut firewall_rule_open = false;
     let mut firewall_detail = format!("No inbound allow rule detected for TCP port {}", port);
     let mut port_forwards = Vec::new();
+
+    if let Ok(guard) = user_port_forwards().lock() {
+        for entry in guard.values() {
+            if !entry.stop_flag.load(Ordering::Relaxed) {
+                port_forwards.push(PortForwardRule {
+                    listen_address: entry.listen_address.clone(),
+                    listen_port: entry.listen_port.to_string(),
+                    connect_address: entry.connect_address.clone(),
+                    connect_port: entry.connect_port.to_string(),
+                    mode: "UserProxy (No Admin)".to_string(),
+                });
+            }
+        }
+    }
 
     #[cfg(windows)]
     {
@@ -1779,7 +1981,7 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
-            let txt = String::from_utf8_lossy(&out.stdout);
+            let txt = decode_windows_cmd_bytes(&out.stdout);
             let (addrs, ext) = parse_netstat_listening_for_port(&txt, port);
             bind_addresses = addrs;
             bound_external = ext;
@@ -1787,20 +1989,32 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
 
         let rule_name = managed_firewall_rule_name(port);
         if let Ok(out) = Command::new("netsh")
-            .args(["advfirewall", "firewall", "show", "rule", &format!("name={}", rule_name)])
+            .args([
+                "advfirewall",
+                "firewall",
+                "show",
+                "rule",
+                &format!("name={}", rule_name),
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
-            let txt = String::from_utf8_lossy(&out.stdout);
+            let txt = decode_windows_cmd_bytes(&out.stdout);
             let low = txt.to_lowercase();
             if out.status.success() && low.contains(&rule_name.to_lowercase()) {
-                let enabled_yes = low.contains("enabled:") && low.contains("yes");
-                let action_allow = low.contains("action:") && low.contains("allow");
+                let enabled_yes = (low.contains("enabled:") && low.contains("yes"))
+                    || (txt.contains("\u{6709}\u{52B9}:") && txt.contains("\u{306F}\u{3044}"));
+                let action_allow = (low.contains("action:") && low.contains("allow"))
+                    || (txt.contains("\u{64CD}\u{4F5C}:") && txt.contains("\u{8A31}\u{53EF}"));
                 if enabled_yes && action_allow {
                     firewall_rule_open = true;
-                    firewall_detail = format!("Firewall rule '{}' is OPEN (Allow TCP {})", rule_name, port);
+                    firewall_detail =
+                        format!("Firewall rule '{}' is OPEN (Allow TCP {})", rule_name, port);
                 } else {
-                    firewall_detail = format!("Firewall rule '{}' exists but is disabled/blocked", rule_name);
+                    firewall_detail = format!(
+                        "Firewall rule '{}' exists but is disabled/blocked",
+                        rule_name
+                    );
                 }
             }
         }
@@ -1810,8 +2024,8 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            port_forwards = parse_portproxy_output(&txt);
+            let txt = decode_windows_cmd_bytes(&out.stdout);
+            port_forwards.extend(parse_portproxy_output(&txt));
         }
     }
 
@@ -1825,7 +2039,7 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
         )
     } else {
         format!(
-            "Listening on {} ONLY (Localhost only - external hosts blocked)",
+            "Listening on {} ONLY (Localhost only - use Port Forward or Public IP)",
             bind_addresses.join(", ")
         )
     };
@@ -1846,9 +2060,9 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
 fn run_elevated_cmd_batch(commands: &[String]) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let joined = commands.join(" && ");
-    let arg_list = format!("/C {}", joined).replace('\'', "''");
+    let arg_list = format!("/C chcp 65001 >nul && {}", joined).replace('\'', "''");
     let ps = format!(
-        "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode",
         arg_list
     );
     let out = Command::new("powershell.exe")
@@ -1858,7 +2072,7 @@ fn run_elevated_cmd_batch(commands: &[String]) -> Result<(), String> {
         .map_err(|e| format!("Failed to invoke elevated command: {}", e))?;
 
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = decode_windows_cmd_bytes(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
             "Administrator permission (UAC) was cancelled or command failed.".to_string()
         } else {
@@ -1886,9 +2100,15 @@ pub fn open_firewall_port(port: u16) -> Result<String, String> {
         run_elevated_cmd_batch(&cmds)?;
         let st = inspect_port_network_status(port);
         if st.firewall_rule_open {
-            Ok(format!("Opened Windows Firewall inbound TCP port {} ({}).", port, rule_name))
+            Ok(format!(
+                "Opened Windows Firewall inbound TCP port {} ({}).",
+                port, rule_name
+            ))
         } else {
-            Err(format!("Command completed but firewall rule '{}' was not detected.", rule_name))
+            Err(format!(
+                "Command completed but firewall rule '{}' was not detected.",
+                rule_name
+            ))
         }
     }
     #[cfg(not(windows))]
@@ -1910,7 +2130,10 @@ pub fn close_firewall_port(port: u16) -> Result<String, String> {
             rule_name
         )];
         run_elevated_cmd_batch(&cmds)?;
-        Ok(format!("Closed Windows Firewall rule '{}' (TCP {}).", rule_name, port))
+        Ok(format!(
+            "Closed Windows Firewall rule '{}' (TCP {}).",
+            rule_name, port
+        ))
     }
     #[cfg(not(windows))]
     {
@@ -1918,8 +2141,8 @@ pub fn close_firewall_port(port: u16) -> Result<String, String> {
     }
 }
 
-/// Add a `netsh interface portproxy` v4tov4 rule (listening on `0.0.0.0:<listen_port>`)
-/// and open Windows Firewall for `<listen_port>`.
+/// Forward TCP traffic in user-space without requiring Windows Administrator / UAC privileges.
+/// Binds `0.0.0.0:<listen_port>`, or falls back to `<LAN_IP>:<listen_port>` if `0.0.0.0` is occupied by loopback.
 pub fn add_port_forward(
     listen_port: u16,
     connect_address: &str,
@@ -1940,37 +2163,112 @@ pub fn add_port_forward(
         ));
     };
 
-    #[cfg(windows)]
-    {
-        let rule_name = managed_firewall_rule_name(listen_port);
-        let cmds = vec![
-            format!(
-                "netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport={} >nul 2>&1",
-                listen_port
-            ),
-            format!(
-                "netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport={} connectaddress={} connectport={}",
-                listen_port, clean_target, connect_port
-            ),
-            format!("netsh advfirewall firewall delete rule name=\"{}\" >nul 2>&1", rule_name),
-            format!(
-                "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=any",
-                rule_name, listen_port
-            ),
-        ];
-        run_elevated_cmd_batch(&cmds)?;
-        Ok(format!(
-            "Port Forward active: 0.0.0.0:{} -> {}:{} (Firewall TCP {} opened).",
-            listen_port, clean_target, connect_port, listen_port
-        ))
+    // Stop any existing user-space forwarder on the same listen_port first
+    if let Ok(mut guard) = user_port_forwards().lock() {
+        let keys_to_remove: Vec<String> = guard
+            .iter()
+            .filter(|(_, v)| v.listen_port == listen_port)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys_to_remove {
+            if let Some(old) = guard.remove(&k) {
+                old.stop_flag.store(true, Ordering::SeqCst);
+                let wake_ip = if old.listen_address == "0.0.0.0" {
+                    "127.0.0.1".to_string()
+                } else {
+                    old.listen_address.clone()
+                };
+                if let Ok(sock) = format!("{}:{}", wake_ip, old.listen_port).parse() {
+                    let _ = TcpStream::connect_timeout(&sock, Duration::from_millis(80));
+                }
+            }
+        }
     }
-    #[cfg(not(windows))]
-    {
-        Err("Port forwarding via netsh is only supported on Windows.".to_string())
+
+    let mut chosen_listen_addr = "0.0.0.0".to_string();
+    let listener = match TcpListener::bind(format!("0.0.0.0:{}", listen_port)) {
+        Ok(l) => l,
+        Err(first_err) => {
+            if let Ok(lan_ip) = detect_local_machine_ip() {
+                if !lan_ip.is_empty() && lan_ip != "127.0.0.1" && lan_ip != "localhost" {
+                    match TcpListener::bind(format!("{}:{}", lan_ip, listen_port)) {
+                        Ok(l) => {
+                            chosen_listen_addr = lan_ip;
+                            l
+                        }
+                        Err(second_err) => {
+                            return Err(format!(
+                                "Cannot bind port {} on 0.0.0.0 ({}) or {} ({}). Try a different Listen Port (e.g. 8081).",
+                                listen_port, first_err, lan_ip, second_err
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(format!(
+                        "Cannot bind 0.0.0.0:{} ({}). Try a different Listen Port (e.g. 8081).",
+                        listen_port, first_err
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "Cannot bind 0.0.0.0:{} ({}). Try a different Listen Port (e.g. 8081).",
+                    listen_port, first_err
+                ));
+            }
+        }
+    };
+
+    let key = format!("{}:{}", chosen_listen_addr, listen_port);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = user_port_forwards().lock() {
+        guard.insert(
+            key.clone(),
+            UserPortForwardEntry {
+                listen_address: chosen_listen_addr.clone(),
+                listen_port,
+                connect_address: clean_target.clone(),
+                connect_port,
+                stop_flag: Arc::clone(&stop_flag),
+            },
+        );
     }
+
+    let target_addr = format!("{}:{}", clean_target, connect_port);
+    std::thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Ok(mut inbound) = stream_res {
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let tgt = target_addr.clone();
+                std::thread::spawn(move || {
+                    if let Ok(mut outbound) = TcpStream::connect(&tgt) {
+                        let (Ok(mut in_r), Ok(mut out_r)) =
+                            (inbound.try_clone(), outbound.try_clone())
+                        else {
+                            return;
+                        };
+                        let t1 = std::thread::spawn(move || {
+                            let _ = io::copy(&mut in_r, &mut outbound);
+                        });
+                        let _ = io::copy(&mut out_r, &mut inbound);
+                        let _ = t1.join();
+                    }
+                });
+            }
+        }
+    });
+
+    Ok(format!(
+        "Port Forward active (No Admin): {}:{} -> {}:{}",
+        chosen_listen_addr, listen_port, clean_target, connect_port
+    ))
 }
 
-/// Remove a `netsh interface portproxy` v4tov4 rule.
+/// Remove a user-space or `netsh interface portproxy` rule.
 pub fn remove_port_forward(listen_address: &str, listen_port: u16) -> Result<String, String> {
     if listen_port == 0 {
         return Err("Invalid listen port.".to_string());
@@ -1978,6 +2276,25 @@ pub fn remove_port_forward(listen_address: &str, listen_port: u16) -> Result<Str
     let clean_addr = listen_address.trim();
     if clean_addr.parse::<std::net::Ipv4Addr>().is_err() {
         return Err(format!("Invalid listen IPv4 address '{}'.", clean_addr));
+    }
+
+    let key = format!("{}:{}", clean_addr, listen_port);
+    if let Ok(mut guard) = user_port_forwards().lock() {
+        if let Some(entry) = guard.remove(&key) {
+            entry.stop_flag.store(true, Ordering::SeqCst);
+            let wake_ip = if clean_addr == "0.0.0.0" {
+                "127.0.0.1"
+            } else {
+                clean_addr
+            };
+            if let Ok(sock) = format!("{}:{}", wake_ip, listen_port).parse() {
+                let _ = TcpStream::connect_timeout(&sock, Duration::from_millis(80));
+            }
+            return Ok(format!(
+                "Stopped user-space port forward {}:{}",
+                clean_addr, listen_port
+            ));
+        }
     }
 
     #[cfg(windows)]
@@ -1988,7 +2305,7 @@ pub fn remove_port_forward(listen_address: &str, listen_port: u16) -> Result<Str
         )];
         run_elevated_cmd_batch(&cmds)?;
         Ok(format!(
-            "Removed port forward rule {}:{}",
+            "Removed netsh port forward rule {}:{}",
             clean_addr, listen_port
         ))
     }
@@ -2124,8 +2441,8 @@ pub(crate) fn apply_public_ip_with_value(
 
             if let Some(ref sx_path) = tc_insp.server_xml_path {
                 let sx_pb = Path::new(sx_path);
-                let bytes = fs::read(sx_pb)
-                    .map_err(|e| format!("Failed to read server.xml: {}", e))?;
+                let bytes =
+                    fs::read(sx_pb).map_err(|e| format!("Failed to read server.xml: {}", e))?;
                 let (raw, det_enc) = detect_and_decode_text(&bytes);
                 let target_enc = detect_xml_declared_encoding(&raw, det_enc);
                 let (new_xml, changed) = rewrite_server_xml_host_and_address(&raw, ip);
@@ -2251,7 +2568,10 @@ pub(crate) fn apply_public_ip_with_value(
                     fs::write(&sso_pb, encoded)
                         .map_err(|e| format!("Failed to write ssoclient.properties: {}", e))?;
                     updated_files.push("ssoclient.properties".to_string());
-                    changes.push(format!("ssoclient.properties PortalDomain -> {}", target_url));
+                    changes.push(format!(
+                        "ssoclient.properties PortalDomain -> {}",
+                        target_url
+                    ));
                 }
             }
         }
@@ -2271,7 +2591,12 @@ pub(crate) fn apply_public_ip_with_value(
     let message = if changes.is_empty() {
         format!("Public IP {} is already configured ({}).", ip, target_url)
     } else {
-        format!("Applied Public IP {} ({}):\n- {}", ip, target_url, changes.join("\n- "))
+        format!(
+            "Applied Public IP {} ({}):\n- {}",
+            ip,
+            target_url,
+            changes.join("\n- ")
+        )
     };
 
     Ok(PublicIpResult {

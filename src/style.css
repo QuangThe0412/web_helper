@@ -133,17 +133,30 @@ body {
 }
 
 .project-tab-close {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
-  padding: 0 2px;
-  font-size: 11px;
-  font-weight: bold;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin-left: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px;
   cursor: pointer;
-  color: #444444;
+  color: #555555;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .project-tab-close:hover {
-  color: #cc0000;
+  background-color: #c9302c;
+  color: #ffffff;
+  border-color: #a9221e;
+}
+
+.project-tab-close:active {
+  background-color: #a9221e;
 }
 
 .btn-add-tab {
@@ -1236,4 +1249,98 @@ body {
   100% {
     left: 100%;
   }
+}
+
+/* Production Ant Mode Controls */
+.select-run-mode,
+.select-ant-target {
+  height: 21px;
+  font-size: 11px;
+  background: #ffffff;
+  border: 1px solid #808080;
+  padding: 0 4px;
+}
+
+.prod-ant-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.select-ant-target {
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.prod-ant-info-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.prod-info-val {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #f4f4f4;
+  border: 1px solid #b0b0b0;
+  padding: 1px 6px;
+}
+
+.btn-cancel-danger {
+  color: #a9221e !important;
+}
+
+/* Tomcat Ready Links Modal */
+.tomcat-ready-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #eef9ee;
+  border: 1px solid #2e7d32;
+}
+
+.tc-ready-links-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tc-ready-link-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #808080;
+  box-shadow: inset 1px 1px #dfdfdf;
+}
+
+.tc-ready-link-label {
+  font-size: 11px;
+  font-weight: bold;
+  color: #333333;
+}
+
+.tc-ready-link-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tc-ready-link {
+  color: #0000cc;
+  text-decoration: underline;
+  word-break: break-all;
+  font-size: 11.5px;
+}
+
+.tc-ready-link:hover {
+  color: #cc0000;
 }

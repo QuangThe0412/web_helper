@@ -1,3 +1,4 @@
+pub mod ant_builder;
 pub mod db_manager;
 pub mod editor;
 pub mod encoding;

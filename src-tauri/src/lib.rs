@@ -2,6 +2,7 @@ mod modules;
 
 use modules::db_manager::{DatabaseConfigInfo, DatabaseTestResult};
 use modules::settings::{AppSettings, NormalizedProjectPath};
+use modules::ant_builder::{WebAntAutoConfigResult, WebAntBuildResult, WebAntScanResult};
 use modules::tomcat_manager::{PublicIpPreview, PublicIpResult, TomcatCmdStatus, TomcatInspection};
 use modules::web_config::{
     JavaEnvInfo, WebAutoConfigRequest, WebAutoConfigResult, WebProjectInspection,
@@ -144,6 +145,82 @@ async fn activate_tomcat_users(tomcat_path: String) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("Activate Tomcat users task error: {}", e))?
+}
+
+#[tauri::command]
+async fn update_tomcat_context(
+    tomcat_path: String,
+    project_path: String,
+    context_path: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::ensure_tomcat_context_for_project(
+            &tomcat_path,
+            &project_path,
+            context_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Update Tomcat context task error: {}", e))?
+}
+
+#[tauri::command]
+async fn scan_web_ant_project(project_path: String) -> Result<WebAntScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::ant_builder::scan_web_ant_project(&project_path)
+    })
+    .await
+    .map_err(|e| format!("Scan Ant project task error: {}", e))
+}
+
+#[tauri::command]
+async fn find_web_ant_target_properties(
+    project_path: String,
+    target: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::ant_builder::find_web_ant_target_properties(&project_path, &target)
+    })
+    .await
+    .map_err(|e| format!("Find target properties task error: {}", e))
+}
+
+#[tauri::command]
+async fn run_web_ant_auto_config(
+    project_path: String,
+    target: String,
+    tomcat_root: Option<String>,
+    context_path: Option<String>,
+) -> Result<WebAntAutoConfigResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::ant_builder::run_web_ant_auto_config(
+            &project_path,
+            &target,
+            tomcat_root.as_deref(),
+            context_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Run Ant auto config task error: {}", e))?
+}
+
+#[tauri::command]
+async fn run_web_ant_build(
+    app: tauri::AppHandle,
+    tab_id: String,
+    project_path: String,
+    target: String,
+) -> Result<WebAntBuildResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::ant_builder::run_web_ant_build(app, tab_id, project_path, target)
+    })
+    .await
+    .map_err(|e| format!("Run Ant build task error: {}", e))?
+}
+
+#[tauri::command]
+async fn cancel_web_ant_build(tab_id: String) -> Result<bool, String> {
+    modules::ant_builder::cancel_web_ant_build(&tab_id)
 }
 
 #[tauri::command]
@@ -439,6 +516,12 @@ pub fn run() {
             activate_tomcat_users,
             run_tomcat,
             stop_tomcat,
+            update_tomcat_context,
+            scan_web_ant_project,
+            find_web_ant_target_properties,
+            run_web_ant_auto_config,
+            run_web_ant_build,
+            cancel_web_ant_build,
             get_tomcat_cmd_state,
             clear_tomcat_cmd_logs,
             get_local_machine_ip,

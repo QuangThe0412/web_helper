@@ -179,7 +179,7 @@ mod tests {
         .unwrap();
 
         assert!(res.success);
-        assert_eq!(res.updated_files.len(), 6, "Expected all 6 files updated: {:?}", res.updated_files);
+        assert_eq!(res.updated_files.len(), 7, "Expected all 6 files + Tomcat Context updated: {:?}", res.updated_files);
 
         // Verify DB inspection reads updated values cleanly
         let db_info = inspect_database_config_web(&proj.to_string_lossy());

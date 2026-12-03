@@ -99,8 +99,34 @@
         </div>
       </div>
 
-      <!-- Row 5: Quick Action Bar -->
+      <!-- Row 5: Mode, Production Ant Controls & Quick Action Bar -->
       <div class="toolbar-row build-control-row">
+        <label for="select-run-mode" class="row-label" style="min-width: auto;">Mode:</label>
+        <select id="select-run-mode" class="select-run-mode"
+          title="Switch between Dev (Eclipse/Source) and Production (Ant Build) mode">
+          <option value="dev" selected>DEV</option>
+          <option value="prod">Production</option>
+        </select>
+
+        <div id="prod-ant-controls" class="prod-ant-controls" style="display: none;">
+          <label for="select-ant-target" class="row-label" style="min-width: auto;">Target:</label>
+          <select id="select-ant-target" class="select-ant-target">
+            <option value="">-- Select project --</option>
+          </select>
+          <button id="btn-show-ant-config" type="button" class="win95-btn" disabled
+            title="Open target .properties file in editor">
+            Show Config
+          </button>
+          <button id="btn-run-ant-build" type="button" class="win95-btn btn-bold" disabled
+            title="Build project using Apache Ant (build/build.xml)">
+            Build (Ant)
+          </button>
+          <button id="btn-cancel-ant-build" type="button" class="win95-btn btn-cancel-danger btn-bold"
+            style="display: none;" title="Cancel running Ant build">
+            Cancel
+          </button>
+        </div>
+
         <span id="badge-overall-status" class="badge badge-gray">READY</span>
         <span id="web-lib-summary-badge" class="badge badge-gray"
           title="JAR files in WebContent/WEB-INF/lib vs .classpath">
@@ -133,6 +159,15 @@
             Auto Config
           </button>
         </div>
+      </div>
+
+      <!-- Row 6: Production Build Folder Info (Shown in Production mode) -->
+      <div id="prod-ant-info-bar" class="toolbar-row prod-ant-info-bar" style="display: none;">
+        <span class="row-label" style="min-width: auto;">build.xml:</span>
+        <span id="prod-build-xml-path" class="text-mono prod-info-val">-</span>
+        <span class="row-label" style="min-width: auto; margin-left: 8px;">Filter:</span>
+        <span id="prod-filter-path" class="text-mono prod-info-val">-</span>
+        <span id="prod-ant-status-badge" class="badge badge-gray">Ant: Checking...</span>
       </div>
     </fieldset>
 
@@ -305,6 +340,8 @@
           <span id="cmd-url-hint" class="cmd-url-hint text-mono"></span>
         </div>
         <div class="legend-actions">
+          <button id="btn-cmd-open-url" type="button" class="win95-btn btn-xs" style="display: none;"
+            title="Open project URLs modal">App URL</button>
           <button id="btn-cmd-start-stop" type="button" class="win95-btn btn-xs btn-bold">Run</button>
           <button id="btn-cmd-clear" type="button" class="win95-btn btn-xs">Clear</button>
           <button id="btn-cmd-hide" type="button" class="win95-btn btn-xs">Hide</button>
@@ -596,6 +633,7 @@
 
         <div class="modal-bottom-bar">
           <button id="modal-btn-run-tomcat" type="button" class="win95-btn btn-bold">Run Tomcat</button>
+          <button id="modal-btn-update-context" type="button" class="win95-btn" title="Create/update conf/Catalina/host/context.xml for current project">Update Context</button>
           <button id="modal-btn-browse-tomcat" type="button" class="win95-btn">Browse Path...</button>
           <button id="modal-btn-rescan-tomcat" type="button" class="win95-btn">Re-scan</button>
           <button id="modal-btn-open-server-xml" type="button" class="win95-btn" disabled>server.xml</button>
@@ -711,13 +749,14 @@
           <table class="tomcat-subtable">
             <thead>
               <tr>
-                <th style="width: 38%;">Listen (External)</th>
-                <th style="width: 44%;">Forward Target</th>
-                <th style="width: 18%;">Action</th>
+                <th style="width: 28%;">Listen (External)</th>
+                <th style="width: 30%;">Forward Target</th>
+                <th style="width: 26%;">Mode</th>
+                <th style="width: 16%;">Action</th>
               </tr>
             </thead>
             <tbody id="modal-pubip-pf-body">
-              <tr><td colspan="3">(No port forward rules)</td></tr>
+              <tr><td colspan="4">(No port forward rules)</td></tr>
             </tbody>
           </table>
         </div>
@@ -728,6 +767,29 @@
           <button id="modal-btn-redetect-pubip" type="button" class="win95-btn">Re-detect IP</button>
           <div class="flex-spacer"></div>
           <button id="modal-btn-close-pubip" type="button" class="win95-btn">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 6: TOMCAT READY / PROJECT LAUNCH LINKS -->
+  <div id="modal-tomcat-ready" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window" style="width: 540px;">
+      <div class="title-bar">
+        <div class="title-bar-text">Tomcat Started - Open Project</div>
+        <div class="title-bar-controls">
+          <button aria-label="Close" id="btn-close-modal-tc-ready"></button>
+        </div>
+      </div>
+      <div class="window-body modal-content-box">
+        <div class="tomcat-ready-banner">
+          <span class="badge badge-green">RUNNING</span>
+          <span id="tc-ready-subtitle" class="text-mono">Apache Tomcat is ready. Click a link below to open your project:</span>
+        </div>
+        <div id="tc-ready-links-list" class="tc-ready-links-list"></div>
+        <div class="modal-bottom-bar">
+          <div class="flex-spacer"></div>
+          <button id="modal-btn-close-tc-ready" type="button" class="win95-btn btn-bold">Close</button>
         </div>
       </div>
     </div>
