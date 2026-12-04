@@ -266,11 +266,13 @@ async fn get_local_machine_ip() -> Result<String, String> {
 async fn preview_public_ip(
     project_path: Option<String>,
     tomcat_path: Option<String>,
+    check_port: Option<u16>,
 ) -> Result<PublicIpPreview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        modules::tomcat_manager::preview_public_ip(
+        modules::tomcat_manager::preview_public_ip_for_port(
             project_path.as_deref(),
             tomcat_path.as_deref(),
+            check_port,
         )
     })
     .await
@@ -315,9 +317,17 @@ async fn add_port_forward(
     listen_port: u16,
     connect_address: String,
     connect_port: u16,
+    mode: Option<String>,
+    open_firewall: Option<bool>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        modules::tomcat_manager::add_port_forward(listen_port, &connect_address, connect_port)
+        modules::tomcat_manager::add_port_forward(
+            listen_port,
+            &connect_address,
+            connect_port,
+            mode.as_deref(),
+            open_firewall.unwrap_or(true),
+        )
     })
     .await
     .map_err(|e| format!("Add port forward task error: {}", e))?

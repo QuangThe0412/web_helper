@@ -1159,6 +1159,32 @@ body {
   font-style: italic;
 }
 
+.pubip-chip-btn.is-open {
+  border-color: #1d7a2d !important;
+  color: #0a5216 !important;
+}
+
+.pubip-ext-url-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pubip-open-ips-text {
+  flex: 1 1 auto;
+  min-width: 180px;
+}
+
+.pubip-pf-select {
+  width: auto !important;
+  min-width: 155px;
+  height: 21px;
+  padding: 1px 4px;
+  font-size: 11px;
+}
+
 .pubip-pf-row {
   display: flex;
   align-items: center;

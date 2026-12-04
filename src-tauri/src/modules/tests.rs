@@ -6,7 +6,8 @@ mod tests {
     };
     use crate::modules::tomcat_manager::{
         activate_tomcat_users, apply_public_ip_with_value, inspect_tomcat_config,
-        parse_netstat_listening_for_port, parse_portproxy_output, preview_public_ip,
+        parse_firewall_allow_rule_for_port, parse_netstat_listening_for_port,
+        parse_portproxy_output, parse_tomcat_shutdown_config, preview_public_ip,
     };
     use crate::modules::web_config::{
         derive_eclipse_tomcat_runtime_name, detect_java_env, extract_web_xml_property_dir,
@@ -464,6 +465,61 @@ mod tests {
         assert_eq!(pf_rules.len(), 1);
         assert_eq!(pf_rules[0].listen_port, "1435");
         assert_eq!(pf_rules[0].connect_address, "172.16.0.196");
+
+        let en_fw = concat!(
+            "Rule Name:                            Microsoft Teams\n",
+            "----------------------------------------------------------------------\n",
+            "Enabled:                              Yes\n",
+            "Direction:                            In\n",
+            "Protocol:                             TCP\n",
+            "LocalPort:                            Any\n",
+            "Action:                               Allow\n\n",
+            "Rule Name:                            Disabled Port 8080\n",
+            "Enabled:                              No\n",
+            "Direction:                            In\n",
+            "Protocol:                             TCP\n",
+            "LocalPort:                            8080\n",
+            "Action:                               Allow\n\n",
+            "Rule Name:                            Blocked Port 8080\n",
+            "Enabled:                              Yes\n",
+            "Direction:                            In\n",
+            "Protocol:                             TCP\n",
+            "LocalPort:                            8080\n",
+            "Action:                               Block\n\n",
+            "Rule Name:                            Custom Tomcat 8080-8085\n",
+            "Enabled:                              Yes\n",
+            "Direction:                            In\n",
+            "Protocol:                             TCP\n",
+            "LocalPort:                            8000,8080-8085\n",
+            "Action:                               Allow\n"
+        );
+        assert_eq!(
+            parse_firewall_allow_rule_for_port(en_fw, 8080).as_deref(),
+            Some("Custom Tomcat 8080-8085")
+        );
+        assert_eq!(parse_firewall_allow_rule_for_port(en_fw, 9090), None);
+
+        let jp_fw = concat!(
+            "\u{898F}\u{5247}\u{540D}:                            Wildcard App\n",
+            "\u{6709}\u{52B9}:                              \u{306F}\u{3044}\n",
+            "\u{65B9}\u{5411}:                              \u{53D7}\u{4FE1}\n",
+            "\u{30D7}\u{30ED}\u{30C8}\u{30B3}\u{30EB}:                        TCP\n",
+            "\u{30ED}\u{30FC}\u{30AB}\u{30EB} \u{30DD}\u{30FC}\u{30C8}:                   \u{3059}\u{3079}\u{3066}\n",
+            "\u{64CD}\u{4F5C}:                              \u{8A31}\u{53EF}\n\n",
+            "\u{898F}\u{5247}\u{540D}:                            JP Tomcat Allow\n",
+            "\u{6709}\u{52B9}:                              \u{306F}\u{3044}\n",
+            "\u{65B9}\u{5411}:                              \u{53D7}\u{4FE1}\n",
+            "\u{30D7}\u{30ED}\u{30C8}\u{30B3}\u{30EB}:                        TCP\n",
+            "\u{30ED}\u{30FC}\u{30AB}\u{30EB} \u{30DD}\u{30FC}\u{30C8}:                   8080, 8443\n",
+            "\u{64CD}\u{4F5C}:                              \u{8A31}\u{53EF}\n"
+        );
+        assert_eq!(
+            parse_firewall_allow_rule_for_port(jp_fw, 8443).as_deref(),
+            Some("JP Tomcat Allow")
+        );
+
+        let shutdown_cfg = parse_tomcat_shutdown_config(&tc);
+        assert_eq!(shutdown_cfg, Some((8005, "SHUTDOWN".to_string())));
 
         // Case 4: Apply Public IP -> updates server.xml Host, Catalina/<ip>, and ssoclient.properties
         let pub_res = apply_public_ip_with_value(

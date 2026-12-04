@@ -11,11 +11,11 @@ use crate::modules::web_config::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
@@ -100,6 +100,8 @@ pub struct NetworkInterfaceIp {
     pub interface_name: String,
     pub is_primary: bool,
     pub is_virtual: bool,
+    #[serde(default)]
+    pub port_reachable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,7 +122,11 @@ pub struct PortNetworkStatus {
     pub bound_external: bool,
     pub listening_detail: String,
     pub firewall_rule_open: bool,
+    #[serde(default)]
+    pub managed_firewall_rule_open: bool,
     pub firewall_detail: String,
+    #[serde(default)]
+    pub open_external_ips: Vec<String>,
     pub port_forwards: Vec<PortForwardRule>,
 }
 
@@ -1505,28 +1511,53 @@ pub fn start_tomcat_background(
     Ok(status)
 }
 
-#[cfg(windows)]
-fn is_pid_alive_windows(pid: u32) -> bool {
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let filter = format!("PID eq {}", pid);
-    if let Ok(out) = Command::new("tasklist")
-        .args(["/FI", &filter, "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        let txt = String::from_utf8_lossy(&out.stdout);
-        return txt.contains(&pid.to_string());
+pub(crate) fn parse_tomcat_shutdown_config(tomcat_dir: &Path) -> Option<(u16, String)> {
+    let sx = tomcat_dir.join("conf").join("server.xml");
+    let bytes = fs::read(&sx).ok()?;
+    let (raw, _) = detect_and_decode_text(&bytes);
+    let clean = strip_xml_comments(&raw);
+    let server_tag = extract_xml_tags(&clean, "Server").into_iter().next()?;
+    let port_val = extract_xml_attr(&server_tag, "port")
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(8005);
+    if port_val <= 0 || port_val > u16::MAX as i32 {
+        return None;
     }
-    false
+    let shutdown_cmd = extract_xml_attr(&server_tag, "shutdown")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "SHUTDOWN".to_string());
+    Some((port_val as u16, shutdown_cmd))
+}
+
+fn send_tomcat_tcp_shutdown(port: u16, shutdown_cmd: &str) -> bool {
+    let Ok(addr) = format!("127.0.0.1:{}", port).parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream.write_all(shutdown_cmd.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    true
 }
 
 /// Stop the background managed Apache Tomcat process cleanly.
 pub fn stop_tomcat_background(app: Option<&tauri::AppHandle>) -> Result<TomcatCmdStatus, String> {
-    let (was_running, pid_opt, tc_opt) = {
+    let (was_running, pid_opt, tc_opt, cur_seq) = {
         let guard = tomcat_mgr()
             .lock()
             .map_err(|_| "Failed to lock Tomcat process manager.".to_string())?;
-        (guard.running, guard.pid, guard.tomcat_path.clone())
+        (
+            guard.running,
+            guard.pid,
+            guard.tomcat_path.clone(),
+            guard.run_seq,
+        )
     };
 
     if !was_running {
@@ -1545,38 +1576,55 @@ pub fn stop_tomcat_background(app: Option<&tauri::AppHandle>) -> Result<TomcatCm
 
     if let Some(ref tc_str) = tc_opt {
         let tc_dir = PathBuf::from(tc_str.replace('/', "\\"));
-        let bin_dir = tc_dir.join("bin");
-        if bin_dir.join("catalina.bat").is_file() {
-            let mut stop_cmd = Command::new("cmd.exe");
-            stop_cmd
-                .args(["/C", "catalina.bat", "stop"])
-                .current_dir(&bin_dir)
-                .env("CATALINA_HOME", &tc_dir)
-                .env("CATALINA_BASE", &tc_dir)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(jh) = resolve_java_home_for_tomcat() {
-                stop_cmd.env("JAVA_HOME", jh);
+        let sent_tcp = parse_tomcat_shutdown_config(&tc_dir)
+            .map(|(port, cmd)| send_tomcat_tcp_shutdown(port, &cmd))
+            .unwrap_or(false);
+
+        if !sent_tcp {
+            let bin_dir = tc_dir.join("bin");
+            if bin_dir.join("catalina.bat").is_file() {
+                let mut stop_cmd = Command::new("cmd.exe");
+                stop_cmd
+                    .args(["/C", "catalina.bat", "stop"])
+                    .current_dir(&bin_dir)
+                    .env("CATALINA_HOME", &tc_dir)
+                    .env("CATALINA_BASE", &tc_dir)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                if let Some(jh) = resolve_java_home_for_tomcat() {
+                    stop_cmd.env("JAVA_HOME", jh);
+                }
+                #[cfg(windows)]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x08000000;
+                    stop_cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                if let Ok(mut stop_child) = stop_cmd.spawn() {
+                    std::thread::spawn(move || {
+                        let _ = stop_child.wait();
+                    });
+                }
             }
-            #[cfg(windows)]
-            {
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                stop_cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-            let _ = stop_cmd.output();
         }
     }
 
-    if let Some(pid) = pid_opt {
-        #[cfg(windows)]
-        {
-            for _ in 0..6 {
-                if !is_pid_alive_windows(pid) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            if is_pid_alive_windows(pid) {
+    let mut exited_cleanly = false;
+    for _ in 0..40 {
+        let still_running = tomcat_mgr()
+            .lock()
+            .map(|g| g.running && g.run_seq == cur_seq)
+            .unwrap_or(false);
+        if !still_running {
+            exited_cleanly = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    if !exited_cleanly {
+        if let Some(pid) = pid_opt {
+            #[cfg(windows)]
+            {
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
                 let _ = Command::new("taskkill")
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -1587,9 +1635,11 @@ pub fn stop_tomcat_background(app: Option<&tauri::AppHandle>) -> Result<TomcatCm
     }
 
     if let Ok(mut guard) = tomcat_mgr().lock() {
-        guard.run_seq += 1;
-        guard.running = false;
-        guard.pid = None;
+        if guard.run_seq == cur_seq {
+            guard.run_seq += 1;
+            guard.running = false;
+            guard.pid = None;
+        }
     }
 
     push_cmd_log(app, "[WEB HELPER] Apache Tomcat stopped.".to_string());
@@ -1811,7 +1861,7 @@ pub fn list_network_interface_ips() -> Vec<NetworkInterfaceIp> {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let ps = "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } | ForEach-Object { \"$($_.InterfaceAlias)|$($_.IPAddress)\" }";
+        let ps = "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' -and $_.AddressState -eq 'Preferred' } | ForEach-Object { \"$($_.InterfaceAlias)|$($_.IPAddress)\" }";
         if let Ok(out) = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", ps])
             .creation_flags(CREATE_NO_WINDOW)
@@ -1840,6 +1890,7 @@ pub fn list_network_interface_ips() -> Vec<NetworkInterfaceIp> {
                     interface_name: alias_clean,
                     is_primary,
                     is_virtual,
+                    port_reachable: false,
                 });
             }
         }
@@ -1852,6 +1903,7 @@ pub fn list_network_interface_ips() -> Vec<NetworkInterfaceIp> {
                 interface_name: "Primary".to_string(),
                 is_primary: true,
                 is_virtual: false,
+                port_reachable: false,
             });
         }
     }
@@ -1868,6 +1920,7 @@ pub fn list_network_interface_ips() -> Vec<NetworkInterfaceIp> {
         interface_name: "Loopback".to_string(),
         is_primary: false,
         is_virtual: false,
+        port_reachable: false,
     });
 
     items
@@ -1951,11 +2004,165 @@ fn managed_firewall_rule_name(port: u16) -> String {
     format!("WebHelper-Tomcat-TCP-{}", port)
 }
 
+fn port_spec_matches_port(spec: &str, target_port: u16) -> bool {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_lowercase();
+    // Ignore wildcard "Any" / JP "\u{3059}\u{3079}\u{3066}" to avoid false positives from broad app rules.
+    if low == "any" || trimmed == "\u{3059}\u{3079}\u{3066}" {
+        return false;
+    }
+    for part in trimmed.split(',') {
+        let p = part.trim();
+        if let Ok(single) = p.parse::<u16>() {
+            if single == target_port {
+                return true;
+            }
+        } else if let Some((s_str, e_str)) = p.split_once('-') {
+            if let (Ok(s), Ok(e)) = (s_str.trim().parse::<u16>(), e_str.trim().parse::<u16>()) {
+                if s <= target_port && target_port <= e {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Scan `netsh advfirewall firewall show rule name=all dir=in` output for an enabled Inbound
+/// Allow TCP rule that explicitly includes `port` in its `LocalPort`.
+pub(crate) fn parse_firewall_allow_rule_for_port(output: &str, port: u16) -> Option<String> {
+    #[derive(Default)]
+    struct RuleState {
+        name: String,
+        expect_wrapped_name: bool,
+        enabled: bool,
+        dir_ok: bool,
+        dir_seen: bool,
+        proto_ok: bool,
+        port_ok: bool,
+        action_allow: bool,
+    }
+
+    impl RuleState {
+        fn is_match(&self) -> Option<String> {
+            let dir_valid = !self.dir_seen || self.dir_ok;
+            if !self.name.trim().is_empty()
+                && self.enabled
+                && dir_valid
+                && self.proto_ok
+                && self.port_ok
+                && self.action_allow
+            {
+                Some(self.name.trim().to_string())
+            } else {
+                None
+            }
+        }
+    }
+
+    let mut cur: Option<RuleState> = None;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            if let Some(ref r) = cur {
+                if let Some(matched) = r.is_match() {
+                    return Some(matched);
+                }
+            }
+            cur = None;
+            continue;
+        }
+        if line.chars().all(|c| c == '-') {
+            continue;
+        }
+
+        if let Some((k_raw, v_raw)) = line.split_once(':') {
+            let key = k_raw.trim();
+            let key_low = key.to_lowercase();
+            let val = v_raw.trim();
+            let val_low = val.to_lowercase();
+
+            if key_low == "rule name" || key == "\u{898F}\u{5247}\u{540D}" {
+                if let Some(ref r) = cur {
+                    if let Some(matched) = r.is_match() {
+                        return Some(matched);
+                    }
+                }
+                let mut next = RuleState::default();
+                if val.is_empty() {
+                    next.expect_wrapped_name = true;
+                } else {
+                    next.name = val.to_string();
+                }
+                cur = Some(next);
+                continue;
+            }
+
+            if let Some(ref mut r) = cur {
+                if r.expect_wrapped_name && r.name.is_empty() {
+                    r.name = line.to_string();
+                    r.expect_wrapped_name = false;
+                }
+                if key_low == "enabled" || key == "\u{6709}\u{52B9}" {
+                    r.enabled = val_low == "yes" || val == "\u{306F}\u{3044}";
+                } else if key_low == "direction" || key == "\u{65B9}\u{5411}" {
+                    r.dir_seen = true;
+                    r.dir_ok = val_low == "in" || val == "\u{53D7}\u{4FE1}";
+                } else if key_low == "protocol" || key == "\u{30D7}\u{30ED}\u{30C8}\u{30B3}\u{30EB}"
+                {
+                    r.proto_ok = val_low == "tcp" || val_low == "6";
+                } else if key_low == "localport"
+                    || key == "\u{30ED}\u{30FC}\u{30AB}\u{30EB} \u{30DD}\u{30FC}\u{30C8}"
+                    || key == "\u{30ED}\u{30FC}\u{30AB}\u{30EB}\u{30DD}\u{30FC}\u{30C8}"
+                {
+                    r.port_ok = port_spec_matches_port(val, port);
+                } else if key_low == "action" || key == "\u{64CD}\u{4F5C}" {
+                    r.action_allow = val_low == "allow" || val == "\u{8A31}\u{53EF}";
+                }
+            }
+        } else if let Some(ref mut r) = cur {
+            if r.expect_wrapped_name && r.name.is_empty() {
+                r.name = line.to_string();
+                r.expect_wrapped_name = false;
+            }
+        }
+    }
+
+    if let Some(ref r) = cur {
+        if let Some(matched) = r.is_match() {
+            return Some(matched);
+        }
+    }
+
+    None
+}
+
+fn probe_tcp_port_open(ip: &str, port: u16) -> bool {
+    let clean = ip.trim();
+    if clean.is_empty() || port == 0 {
+        return false;
+    }
+    let host = if clean.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1"
+    } else {
+        clean
+    };
+    let Ok(addr) = format!("{}:{}", host, port).parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&addr, Duration::from_millis(180)).is_ok()
+}
+
 /// Inspect TCP listening bindings, Windows Firewall rule, and port forward rules for `port`.
 pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
     let mut bind_addresses = Vec::new();
     let mut bound_external = false;
     let mut firewall_rule_open = false;
+    let mut managed_firewall_rule_open = false;
     let mut firewall_detail = format!("No inbound allow rule detected for TCP port {}", port);
     let mut port_forwards = Vec::new();
 
@@ -2008,6 +2215,7 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
                     || (txt.contains("\u{64CD}\u{4F5C}:") && txt.contains("\u{8A31}\u{53EF}"));
                 if enabled_yes && action_allow {
                     firewall_rule_open = true;
+                    managed_firewall_rule_open = true;
                     firewall_detail =
                         format!("Firewall rule '{}' is OPEN (Allow TCP {})", rule_name, port);
                 } else {
@@ -2015,6 +2223,25 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
                         "Firewall rule '{}' exists but is disabled/blocked",
                         rule_name
                     );
+                }
+            }
+        }
+
+        if !firewall_rule_open {
+            if let Ok(out) = Command::new("netsh")
+                .args(["advfirewall", "firewall", "show", "rule", "name=all", "dir=in"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                if out.status.success() {
+                    let txt = decode_windows_cmd_bytes(&out.stdout);
+                    if let Some(existing_rule) = parse_firewall_allow_rule_for_port(&txt, port) {
+                        firewall_rule_open = true;
+                        firewall_detail = format!(
+                            "Existing Firewall rule '{}' allows TCP port {}",
+                            existing_rule, port
+                        );
+                    }
                 }
             }
         }
@@ -2051,30 +2278,63 @@ pub fn inspect_port_network_status(port: u16) -> PortNetworkStatus {
         bound_external,
         listening_detail,
         firewall_rule_open,
+        managed_firewall_rule_open,
         firewall_detail,
+        open_external_ips: Vec::new(),
         port_forwards,
     }
 }
 
 #[cfg(windows)]
-fn run_elevated_cmd_batch(commands: &[String]) -> Result<(), String> {
+fn run_elevated_cmd_steps(steps: &[(String, bool)]) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let joined = commands.join(" && ");
-    let arg_list = format!("/C chcp 65001 >nul && {}", joined).replace('\'', "''");
+    static BATCH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let seq = BATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let batch_path = std::env::temp_dir().join(format!(
+        "webhelper_uac_{}_{}.cmd",
+        std::process::id(),
+        seq
+    ));
+
+    let mut lines = Vec::with_capacity(steps.len() * 2 + 2);
+    lines.push("@echo off".to_string());
+    lines.push("chcp 65001 >nul".to_string());
+    for (cmd, must_succeed) in steps {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if *must_succeed {
+            lines.push(trimmed.to_string());
+            lines.push("if errorlevel 1 exit /b %errorlevel%".to_string());
+        } else {
+            lines.push(format!("{} >nul 2>&1", trimmed));
+        }
+    }
+    let content = format!("{}\r\n", lines.join("\r\n"));
+    fs::write(&batch_path, content.as_bytes())
+        .map_err(|e| format!("Failed to write temporary elevated batch script: {}", e))?;
+
+    let ps_batch = batch_path.to_string_lossy().replace('\'', "''");
     let ps = format!(
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode",
-        arg_list
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/C \"{}\"' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode",
+        ps_batch
     );
+
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to invoke elevated command: {}", e))?;
+        .output();
+
+    let _ = fs::remove_file(&batch_path);
+
+    let out = out.map_err(|e| format!("Failed to invoke elevated command: {}", e))?;
 
     if !out.status.success() {
         let err = decode_windows_cmd_bytes(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
-            "Administrator permission (UAC) was cancelled or command failed.".to_string()
+            "Administrator permission (UAC) was cancelled or elevated command failed.".to_string()
         } else {
             err
         });
@@ -2090,14 +2350,20 @@ pub fn open_firewall_port(port: u16) -> Result<String, String> {
     #[cfg(windows)]
     {
         let rule_name = managed_firewall_rule_name(port);
-        let cmds = vec![
-            format!("netsh advfirewall firewall delete rule name=\"{}\" >nul 2>&1", rule_name),
-            format!(
-                "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=any",
-                rule_name, port
+        let steps = vec![
+            (
+                format!("netsh advfirewall firewall delete rule name=\"{}\"", rule_name),
+                false,
+            ),
+            (
+                format!(
+                    "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=any",
+                    rule_name, port
+                ),
+                true,
             ),
         ];
-        run_elevated_cmd_batch(&cmds)?;
+        run_elevated_cmd_steps(&steps)?;
         let st = inspect_port_network_status(port);
         if st.firewall_rule_open {
             Ok(format!(
@@ -2125,11 +2391,11 @@ pub fn close_firewall_port(port: u16) -> Result<String, String> {
     #[cfg(windows)]
     {
         let rule_name = managed_firewall_rule_name(port);
-        let cmds = vec![format!(
-            "netsh advfirewall firewall delete rule name=\"{}\"",
-            rule_name
+        let steps = vec![(
+            format!("netsh advfirewall firewall delete rule name=\"{}\"", rule_name),
+            true,
         )];
-        run_elevated_cmd_batch(&cmds)?;
+        run_elevated_cmd_steps(&steps)?;
         Ok(format!(
             "Closed Windows Firewall rule '{}' (TCP {}).",
             rule_name, port
@@ -2141,12 +2407,14 @@ pub fn close_firewall_port(port: u16) -> Result<String, String> {
     }
 }
 
-/// Forward TCP traffic in user-space without requiring Windows Administrator / UAC privileges.
-/// Binds `0.0.0.0:<listen_port>`, or falls back to `<LAN_IP>:<listen_port>` if `0.0.0.0` is occupied by loopback.
+/// Forward TCP traffic either via persistent Windows `netsh interface portproxy` (Admin/UAC, optionally opening Firewall)
+/// or in user-space (`UserProxy`, No Admin).
 pub fn add_port_forward(
     listen_port: u16,
     connect_address: &str,
     connect_port: u16,
+    mode: Option<&str>,
+    open_firewall: bool,
 ) -> Result<String, String> {
     if listen_port == 0 || connect_port == 0 {
         return Err("Ports must be between 1 and 65535.".to_string());
@@ -2162,6 +2430,79 @@ pub fn add_port_forward(
             trimmed
         ));
     };
+
+    let use_netsh = !mode
+        .map(str::trim)
+        .map(|m| m.eq_ignore_ascii_case("user_proxy") || m.eq_ignore_ascii_case("userproxy"))
+        .unwrap_or(false);
+
+    if use_netsh {
+        #[cfg(windows)]
+        {
+            let mut steps = vec![
+                (
+                    format!(
+                        "netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport={}",
+                        listen_port
+                    ),
+                    false,
+                ),
+                (
+                    format!(
+                        "netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport={} connectaddress={} connectport={}",
+                        listen_port, clean_target, connect_port
+                    ),
+                    true,
+                ),
+            ];
+            let rule_name = managed_firewall_rule_name(listen_port);
+            if open_firewall {
+                steps.push((
+                    format!("netsh advfirewall firewall delete rule name=\"{}\"", rule_name),
+                    false,
+                ));
+                steps.push((
+                    format!(
+                        "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=any",
+                        rule_name, listen_port
+                    ),
+                    true,
+                ));
+            }
+            run_elevated_cmd_steps(&steps)?;
+
+            let st = inspect_port_network_status(listen_port);
+            let verified = st.port_forwards.iter().any(|r| {
+                r.listen_address == "0.0.0.0"
+                    && r.listen_port == listen_port.to_string()
+                    && r.connect_address == clean_target
+                    && r.connect_port == connect_port.to_string()
+            });
+            if !verified {
+                return Err(format!(
+                    "netsh portproxy completed but rule 0.0.0.0:{} -> {}:{} was not found (ensure IP Helper / iphlpsvc service is running).",
+                    listen_port, clean_target, connect_port
+                ));
+            }
+            let fw_note = if open_firewall {
+                if st.firewall_rule_open {
+                    format!(" + Windows Firewall TCP {} OPEN", listen_port)
+                } else {
+                    format!(" (Check Firewall TCP {})", listen_port)
+                }
+            } else {
+                String::new()
+            };
+            return Ok(format!(
+                "Port Forward active (netsh Admin): 0.0.0.0:{} -> {}:{}{}",
+                listen_port, clean_target, connect_port, fw_note
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("netsh portproxy is only supported on Windows.".to_string());
+        }
+    }
 
     // Stop any existing user-space forwarder on the same listen_port first
     if let Ok(mut guard) = user_port_forwards().lock() {
@@ -2262,9 +2603,19 @@ pub fn add_port_forward(
         }
     });
 
+    let st = inspect_port_network_status(listen_port);
+    let fw_hint = if !st.firewall_rule_open {
+        format!(
+            " (Note: Firewall TCP {} is CLOSED - click 'Open Port {}' so external PCs can connect)",
+            listen_port, listen_port
+        )
+    } else {
+        String::new()
+    };
+
     Ok(format!(
-        "Port Forward active (No Admin): {}:{} -> {}:{}",
-        chosen_listen_addr, listen_port, clean_target, connect_port
+        "Port Forward active (No Admin): {}:{} -> {}:{}{}",
+        chosen_listen_addr, listen_port, clean_target, connect_port, fw_hint
     ))
 }
 
@@ -2299,11 +2650,14 @@ pub fn remove_port_forward(listen_address: &str, listen_port: u16) -> Result<Str
 
     #[cfg(windows)]
     {
-        let cmds = vec![format!(
-            "netsh interface portproxy delete v4tov4 listenaddress={} listenport={}",
-            clean_addr, listen_port
+        let steps = vec![(
+            format!(
+                "netsh interface portproxy delete v4tov4 listenaddress={} listenport={}",
+                clean_addr, listen_port
+            ),
+            true,
         )];
-        run_elevated_cmd_batch(&cmds)?;
+        run_elevated_cmd_steps(&steps)?;
         Ok(format!(
             "Removed netsh port forward rule {}:{}",
             clean_addr, listen_port
@@ -2317,11 +2671,22 @@ pub fn remove_port_forward(listen_address: &str, listen_port: u16) -> Result<Str
 
 /// Build an Old -> New preview for applying the machine IP (or custom host/IP) to Tomcat & SSO,
 /// including active machine interfaces and Windows port/firewall/portproxy status.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn preview_public_ip(
     project_path: Option<&str>,
     tomcat_path: Option<&str>,
 ) -> Result<PublicIpPreview, String> {
-    let interfaces = list_network_interface_ips();
+    preview_public_ip_for_port(project_path, tomcat_path, None)
+}
+
+/// Build an Old -> New preview and actively probe each machine interface IP on `check_port`
+/// (defaults to Tomcat's configured HTTP port).
+pub fn preview_public_ip_for_port(
+    project_path: Option<&str>,
+    tomcat_path: Option<&str>,
+    check_port: Option<u16>,
+) -> Result<PublicIpPreview, String> {
+    let mut interfaces = list_network_interface_ips();
     let available_ips: Vec<String> = interfaces.iter().map(|i| i.ip.clone()).collect();
     let detected_ip = interfaces
         .iter()
@@ -2337,7 +2702,18 @@ pub fn preview_public_ip(
         .clone()
         .unwrap_or_else(|| "8080".to_string());
     let http_port_u16 = http_port.parse::<u16>().unwrap_or(8080);
-    let port_status = inspect_port_network_status(http_port_u16);
+    let target_port = check_port.filter(|&p| p > 0).unwrap_or(http_port_u16);
+    let mut port_status = inspect_port_network_status(target_port);
+
+    let mut open_external_ips = Vec::new();
+    for iface in &mut interfaces {
+        let reachable = probe_tcp_port_open(&iface.ip, target_port);
+        iface.port_reachable = reachable;
+        if reachable && iface.ip != "localhost" && !iface.ip.starts_with("127.") {
+            open_external_ips.push(iface.ip.clone());
+        }
+    }
+    port_status.open_external_ips = open_external_ips;
 
     let http_scheme = tc_insp
         .connectors
