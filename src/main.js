@@ -1,16 +1,32 @@
-import { invoke } from '@tauri-apps/api/core';
+import { configStatusEntries, renderConfigChecklist, configResultMessage, setupConfigChecklist } from './config-status.js';
+import { renderEditorHighlights, setupEditorHighlights } from './editor-highlights.js';
+import { openFileDiff, setupDiffModal, captureConfigBaselines, rememberOriginalContent, originalContent, resetConfigFile, resetAllConfigFiles } from './file-diff.js';
+import { setupEnvironmentModals } from './environment-modals.js';
+import { invoke } from './modal-loading.js';
 import { listen } from '@tauri-apps/api/event';
+
+const configHelp = {
+  "database_properties": "Thiết lập kết nối cơ sở dữ liệu của project, gồm server, database, user và mật khẩu.",
+  "ssoclient_properties": "Thiết lập PortalDomain để ứng dụng kết nối SSO. Config giữ nguyên PortalContextPath. Chọn file để chỉnh nội dung trong editor bên phải.",
+  "stcliblog4j_properties": "Đưa đường dẫn các file log về thư mục log được chọn cho project.",
+  "web_xml": "Thiết lập property-dir để ứng dụng đọc đúng thư mục properties trên máy hiện tại.",
+  "propertie_location": "Cập nhật vị trí thư mục properties mà thư viện ứng dụng sử dụng.",
+  "classpath_file": "Thiết lập Tomcat runtime và đồng bộ thư viện WEB-INF/lib vào Eclipse classpath.",
+  ".project": "Bổ sung JavaScript nature cho project portal trong Eclipse.",
+  "ssoserver.properties": "Cập nhật SsoServerUrl theo PortalDomain. Giữ cấu hình PDA hiện có.",
+  "FunctionGroupDao.java": "Đổi địa chỉ nguồn trong URL nhóm chức năng sang host và port của PortalDomain.",
+  "BizmenuAction.java": "Đổi địa chỉ nguồn trong các link menu nghiệp vụ sang host và port của PortalDomain.",
+  "PortalmainAction.java": "Đổi địa chỉ nguồn trong các link menu chính của portal sang host và port của PortalDomain.",
+  "CreateUserAllUrlDao.java": "Đồng bộ host và port trong DOMAIN_URL_TX để đối chiếu URL và quyền truy cập SSO."
+};
 
 let projectTabs = [];
 let activeTabId = null;
 let tabCounter = 0;
 let historyListCache = [];
-let darkTheme = false;
-let dbPasswordVisible = false;
-let tomcatPasswordVisible = false;
 let globalJavaInfo = null;
+let globalAntInfo = null;
 let lastTomcatInspection = null;
-let lastPublicIpPreview = null;
 let cmdPanelVisible = false;
 let tomcatRunningState = { running: false, pid: null, url: null, tomcat_path: null };
 let cmdLogLines = [];
@@ -58,6 +74,7 @@ function createTabState(projectPath = '') {
     inspection: null,
     dbInfo: null,
     javaInfo: globalJavaInfo,
+    antInfo: globalAntInfo,
     dbConnStatus: 'idle',
     dbConnMessage: '',
     dbConnDurationMs: null,
@@ -140,8 +157,9 @@ function renderTabsBar() {
   listEl.innerHTML = '';
 
   projectTabs.forEach((tab) => {
+    const hasClose = projectTabs.length > 1;
     const tabDiv = document.createElement('div');
-    tabDiv.className = `project-tab${tab.id === activeTabId ? ' active' : ''}`;
+    tabDiv.className = `project-tab${tab.id === activeTabId ? ' active' : ''}${hasClose ? ' has-close' : ''}`;
     tabDiv.title = tab.projectPath || 'Empty project tab';
 
     const titleSpan = document.createElement('span');
@@ -149,12 +167,11 @@ function renderTabsBar() {
     titleSpan.textContent = tab.projectPath ? getFolderLeafName(tab.projectPath) : 'New Tab';
     tabDiv.appendChild(titleSpan);
 
-    if (projectTabs.length > 1) {
+    if (hasClose) {
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'project-tab-close';
-      closeBtn.innerHTML =
-        '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"></line><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"></line></svg>';
+      closeBtn.textContent = 'x';
       closeBtn.title = 'Close tab';
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -201,6 +218,7 @@ function updateHistoryDropdown(historyList = [], activePath = '') {
     delBtn.type = 'button';
     delBtn.className = 'win95-btn history-item-delete';
     delBtn.textContent = 'x';
+    delBtn.setAttribute('aria-label', 'Remove from history');
     delBtn.title = 'Remove from history';
     delBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -222,6 +240,64 @@ function updateHistoryDropdown(historyList = [], activePath = '') {
   });
 }
 
+function updateResetButtons(tab) {
+  if (tab?.id !== activeTabId) return;
+  document.getElementById('btn-reset-all').disabled = !tab?.inspection?.is_valid_directory || !!tab.configAction;
+  document.querySelectorAll('#left-config-pane .btn-cfg-reset').forEach(button => {
+    const key = button.dataset.configKey;
+    const file = key.startsWith('portal_') ? tab?.inspection?.portal_files?.[Number(key.slice(7))] : tab?.inspection?.[key];
+    button.disabled = !!tab?.configAction || !file?.found || originalContent(tab, file.path) === undefined;
+  });
+}
+
+async function resetAllConfiguration() {
+  const tab = getActiveTab();
+  if (!tab?.inspection?.is_valid_directory || tab.configAction) return;
+  const previewKey = tab.activePreviewKey;
+  tab.configAction = true;
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  const button = document.getElementById('btn-reset-all');
+  button.textContent = 'Resetting...';
+  try {
+    const result = await resetAllConfigFiles(tab);
+    await inspectWebProjectForTab(tab, tab.projectPath);
+    if (tab.id === activeTabId) await loadPreviewFileForTab(tab, previewKey);
+    const lines = [
+      'Restored ' + result.restored.length + ' file(s).',
+      'Already original: ' + result.unchanged.length + ' file(s).',
+    ];
+    if (result.unavailable.length) lines.push('No original snapshot in this session: ' + result.unavailable.join(', '));
+    if (result.failed.length) lines.push(...result.failed.map(file => 'Failed: ' + file.path + ' - ' + file.error));
+    const message = lines.join('\n');
+    appendTabLog(tab, 'Reset All: ' + message);
+    tab.footerStatus = 'Reset All: ' + result.restored.length + ' restored, ' + result.failed.length + ' failed';
+    showAlert('Reset All', escapeHtml(message).replace(/\n/g, '<br>'), result.failed.length ? '[!]' : '[OK]');
+  } catch (error) { showAlert('Reset All', escapeHtml(String(error)), '[X]'); }
+  finally {
+    tab.configAction = false;
+    button.textContent = 'Reset All';
+    if (tab.id === activeTabId) syncUIToActiveTab();
+  }
+}
+
+async function resetConfiguration(key) {
+  const tab = getActiveTab();
+  if (!tab || tab.configAction) return;
+  tab.configAction = true;
+  syncUIToActiveTab();
+  try {
+    await resetConfigFile(tab, key);
+    await inspectWebProjectForTab(tab, tab.projectPath);
+    await loadPreviewFileForTab(tab, key);
+    appendTabLog(tab, 'Reset file to its original content: ' + key);
+  } catch (error) {
+    showAlert('Reset', escapeHtml(String(error)), '[X]');
+  } finally {
+    tab.configAction = false;
+    if (tab.id === activeTabId) syncUIToActiveTab();
+  }
+}
+
 function setStatusBadge(el, statusText, badgeClass) {
   if (!el) return;
   el.textContent = statusText;
@@ -229,6 +305,42 @@ function setStatusBadge(el, statusText, badgeClass) {
 }
 
 function renderFilePathRows(tab) {
+  document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key]').forEach(section => {
+    if (!section.dataset.previewKey.startsWith('portal_')) section.title = configHelp[section.dataset.previewKey] || '';
+  });
+  document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key^="portal_"]').forEach(section => section.remove());
+  const portalPanel = document.getElementById('portal-config-files');
+  const portalFiles = tab?.inspection?.portal_files || [];
+  portalPanel.innerHTML = portalFiles.map((file, index) => {
+    const name = file.expected_path.split(/[\\/]/).pop();
+    const key = 'portal_' + index;
+    if (name.toLowerCase() === 'ssoserver.properties' && !file.found) return '';
+    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(configHelp[name] || 'Cấu hình file portal theo PortalDomain hiện tại.') + '">' +
+      '<div class="cfg-section-header"><span>' + escapeHtml(name) + '</span><div class="legend-actions">' +
+      '<button type="button" class="win95-btn btn-xs btn-cfg-single" data-config-key="' + key + '" title="Config ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Config</button>' +
+      '<button type="button" class="win95-btn btn-xs btn-cfg-reset" data-config-key="' + key + '" title="Restore the original file content from this session">Reset</button>' +
+      '<span class="badge ' + getFileBadgeClass(file) + '">' + escapeHtml(file.status) + '</span></div></div>' +
+      '<p class="cfg-file-path text-mono">' + escapeHtml(file.path || file.expected_path) + '</p></div>';
+  }).join('');
+  const serverIndex = portalFiles.findIndex(file => file.found && /[\\/]ssoserver\.properties$/i.test(file.path || file.expected_path));
+  if (serverIndex >= 0) {
+    const serverCard = portalPanel.querySelector('[data-preview-key="portal_' + serverIndex + '"]');
+    document.querySelector('[data-preview-key="ssoclient_properties"]').after(serverCard);
+  }
+  document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key]').forEach(section => {
+    const key = section.dataset.previewKey;
+    if (key.startsWith('portal_')) return;
+    const file = tab?.inspection?.[key];
+    let path = section.querySelector('.cfg-file-path');
+    if (!path) {
+      path = document.createElement('p');
+      path.className = 'cfg-file-path text-mono';
+      section.appendChild(path);
+    }
+    section.tabIndex = 0;
+    path.textContent = file?.path || file?.expected_path || 'Select a project.';
+  });
+  document.getElementById('config-settings-title').textContent = 'Auto Config Settings (' + document.querySelectorAll('#left-config-pane .cfg-section').length + ' Files)';
   const insp = (tab && tab.inspection) || null;
   const mapping = [
     ['db', insp ? insp.database_properties : null, 'database.properties'],
@@ -286,6 +398,22 @@ function getFileBadgeClass(st) {
   return st.needs_fix ? 'badge-yellow' : 'badge-green';
 }
 
+function renderDatabaseConfigStatusBadge(tab) {
+  const badgeEl = document.getElementById('cfg-status-db');
+  if (!badgeEl) return;
+  const insp = (tab && tab.inspection) || null;
+  if (!insp || !insp.is_valid_directory) {
+    setStatusBadge(badgeEl, 'N/A', 'badge-gray');
+    return;
+  }
+  const dbSt = insp.database_properties;
+  if (tab && tab.dbConnStatus === 'ok' && !dbSt.needs_fix) {
+    setStatusBadge(badgeEl, 'CONNECTED', 'badge-green');
+    return;
+  }
+  setStatusBadge(badgeEl, dbSt.status, getFileBadgeClass(dbSt));
+}
+
 function renderAutoConfigInputs(tab) {
   const insp = (tab && tab.inspection) || null;
   const dbHost = document.getElementById('input-db-host');
@@ -323,7 +451,7 @@ function renderAutoConfigInputs(tab) {
   if (dbName) dbName.value = insp.default_db_name || 'UT_013';
   if (dbUser) dbUser.value = insp.default_db_user || 'UT_013';
   if (dbPwd) dbPwd.value = insp.default_db_password || 'UT_013';
-  if (ssoCtx) ssoCtx.value = insp.default_portal_context_path || `/${insp.project_name}`;
+  if (ssoCtx) ssoCtx.value = insp.current_portal_context_path || '';
   if (ssoDom) ssoDom.value = insp.default_portal_domain || 'http://localhost:8080';
   if (logDir) logDir.value = insp.expected_log_dir || '';
   if (log4jNote) {
@@ -366,8 +494,7 @@ function renderAutoConfigInputs(tab) {
     );
   }
 
-  const dbSt = insp.database_properties;
-  setStatusBadge(document.getElementById('cfg-status-db'), dbSt.status, getFileBadgeClass(dbSt));
+  renderDatabaseConfigStatusBadge(tab);
 
   const ssoSt = insp.ssoclient_properties;
   setStatusBadge(document.getElementById('cfg-status-sso'), ssoSt.status, getFileBadgeClass(ssoSt));
@@ -393,14 +520,33 @@ function setFooterPillState(el, state) {
   }
 }
 
+function formatShortAntLabel(rawVersion) {
+  if (!rawVersion) return 'Available';
+  const m = String(rawVersion).match(/version\s+([^\s]+)/i);
+  return m && m[1] ? `Ant ${m[1]}` : String(rawVersion);
+}
+
 function renderFooterUI(tab) {
+  const gitField = document.getElementById('footer-git-field');
+  const gitVal = document.getElementById('footer-git-val');
   const javaBtn = document.getElementById('footer-java-btn');
   const javaVal = document.getElementById('footer-java-val');
+  const antField = document.getElementById('footer-ant-field');
+  const antVal = document.getElementById('footer-ant-val');
   const tomcatBtn = document.getElementById('footer-tomcat-btn');
   const tomcatVal = document.getElementById('footer-tomcat-val');
   const dbVal = document.getElementById('footer-db-val');
   const dbBtn = document.getElementById('footer-db-btn');
   const statusEl = document.getElementById('footer-status-text');
+
+  const insp = tab && tab.inspection;
+  if (gitVal) {
+    const branch = insp && insp.is_valid_directory && insp.git_branch ? insp.git_branch : '';
+    gitVal.textContent = branch || '-';
+    if (gitField) {
+      gitField.title = branch ? `Git branch: ${branch} (read-only)` : 'No Git repository detected (read-only)';
+    }
+  }
 
   const javaInfo = (tab && tab.javaInfo) || globalJavaInfo;
   if (javaVal) {
@@ -427,7 +573,36 @@ function renderFooterUI(tab) {
     }
   }
 
-  const insp = tab && tab.inspection;
+  const antScan = tab && tab.antScan;
+  const antEnv = (tab && tab.antInfo) || globalAntInfo;
+  if (antVal) {
+    const hasAntScan = !!(antScan && typeof antScan.ant_available === 'boolean');
+    const available = hasAntScan ? antScan.ant_available : (antEnv && antEnv.available);
+    const rawVer = (hasAntScan ? antScan.ant_version : null) || (antEnv && antEnv.version) || null;
+    if (!antEnv && !hasAntScan) {
+      antVal.textContent = 'Detecting...';
+      setFooterPillState(antField, 'warn');
+      if (antField) antField.title = 'Detecting Apache Ant environment...';
+    } else if (!available) {
+      antVal.textContent = 'Not found';
+      setFooterPillState(antField, 'err');
+      if (antField) antField.title = 'Apache Ant not found in PATH or ANT_HOME';
+    } else {
+      const label = (antEnv && antEnv.short_label) || formatShortAntLabel(rawVer);
+      antVal.textContent = label;
+      setFooterPillState(antField, 'ok');
+      if (antField) {
+        const lines = [`Apache Ant: ${rawVer || label}`];
+        if (antEnv && antEnv.ant_home) lines.push(`ANT_HOME: ${antEnv.ant_home}`);
+        if (antScan && antScan.build_xml_path) lines.push(`build.xml: ${antScan.build_xml_path}`);
+        if (antScan && Array.isArray(antScan.ant_targets) && antScan.ant_targets.length > 0) {
+          lines.push(`Targets: ${antScan.ant_targets.join(', ')}`);
+        }
+        antField.title = lines.join('\n');
+      }
+    }
+  }
+
   const tcPath =
     (insp && insp.detected_tomcat_path) ||
     (document.getElementById('input-tomcat-root') &&
@@ -510,7 +685,7 @@ async function loadPreviewFileForTab(tab, key) {
   }
 
   const insp = tab.inspection;
-  const st = insp ? insp[tab.activePreviewKey] : null;
+  const st = tab.activePreviewKey.startsWith('portal_') ? insp?.portal_files?.[Number(tab.activePreviewKey.slice(7))] : (insp ? insp[tab.activePreviewKey] : null);
   if (!st || !st.found || !st.path) {
     tab.previewFilePath = '';
     tab.previewEditable = false;
@@ -549,6 +724,8 @@ async function loadPreviewFileForTab(tab, key) {
 
   try {
     const content = await invoke('read_text_file', { path: st.path });
+    rememberOriginalContent(tab, st.path, content);
+    updateResetButtons(tab);
     tab.previewOriginalContent = content;
     tab.previewDraftContent = content;
     tab.previewContent = content;
@@ -565,12 +742,13 @@ async function loadPreviewFileForTab(tab, key) {
 }
 
 function updateSaveReloadButtonsState(tab) {
+  renderConfigChecklist(tab?.inspection, tab?.activePreviewKey);
+  renderEditorHighlights(tab);
   const titleEl = document.getElementById('preview-pane-title');
   const saveBtn = document.getElementById('btn-save-active-file');
   const openLogBtn = document.getElementById('btn-open-stc-applog');
-  const reloadBtn = document.getElementById('btn-reload-active-file');
   const key = (tab && tab.activePreviewKey) || 'database_properties';
-  const canReload = !!(tab && key !== 'activity_log' && tab.previewFilePath);
+  document.getElementById('btn-view-diff').disabled = !(tab?.previewEditable && tab?.previewFilePath && key !== 'activity_log');
   const canSave = !!(tab && tab.previewEditable && tab.previewFilePath && tab.previewDirty);
   const insp = tab && tab.inspection;
   const logSt = insp ? insp.stclib_app_log : null;
@@ -592,9 +770,6 @@ function updateSaveReloadButtonsState(tab) {
     } else {
       openLogBtn.title = 'Open stclibApp.log (resolved from stcliblog4j.properties)';
     }
-  }
-  if (reloadBtn) {
-    reloadBtn.disabled = !canReload;
   }
 }
 
@@ -628,7 +803,7 @@ function renderPreviewPane(tab, options = {}) {
   }
 
   const insp = tab && tab.inspection;
-  const st = insp ? insp[key] : null;
+  const st = key.startsWith('portal_') ? insp?.portal_files?.[Number(key.slice(7))] : (insp ? insp[key] : null);
   if (pathBar) {
     pathBar.textContent = st
       ? `${st.path || `${st.expected_path} [Missing]`}${(tab && tab.previewTruncatedInfo) || ''}`
@@ -727,16 +902,6 @@ async function saveActivePreviewFile() {
   }
 }
 
-async function reloadActivePreviewFile() {
-  const tab = getActiveTab();
-  if (!tab || !tab.activePreviewKey || tab.activePreviewKey === 'activity_log') return;
-  if (tab.previewDirty) {
-    const ok = window.confirm('Discard unsaved edits and reload from disk?');
-    if (!ok) return;
-  }
-  await loadPreviewFileForTab(tab, tab.activePreviewKey);
-}
-
 function syncUIToActiveTab() {
   const tab = getActiveTab();
   if (!tab) return;
@@ -751,12 +916,13 @@ function syncUIToActiveTab() {
 
   const hasValid = !!(tab.inspection && tab.inspection.is_valid_directory);
   const autoBtn = document.getElementById('btn-auto-config');
-  const rescanBtn = document.getElementById('btn-rescan-project');
-  const openDirBtn = document.getElementById('btn-open-project-dir');
-  if (autoBtn) autoBtn.disabled = !hasValid;
-  if (rescanBtn) rescanBtn.disabled = !tab.projectPath;
-  if (openDirBtn) openDirBtn.disabled = !hasValid;
+  if (autoBtn) autoBtn.disabled = !hasValid || !!tab.configAction;
+  document.querySelectorAll('#left-config-pane .btn-cfg-single').forEach((b) => {
+    const key = b.dataset.configKey;
+    b.disabled = !hasValid || !!tab.configAction || (key?.startsWith('portal_') && !tab.inspection?.portal_files?.[Number(key.slice(7))]?.found);
+  });
 
+  updateResetButtons(tab);
   syncProductionModeUI(tab);
 
   const overallBadge = document.getElementById('badge-overall-status');
@@ -770,7 +936,7 @@ function syncUIToActiveTab() {
       i.stcliblog4j_properties.needs_fix ||
       i.web_xml.needs_fix ||
       i.propertie_location.needs_fix ||
-      i.classpath_file.needs_fix;
+      i.classpath_file.needs_fix || (i.portal_files || []).some(file => file.needs_fix);
     setStatusBadge(overallBadge, anyFix ? 'NEEDS FIX' : 'ALL OK', anyFix ? 'badge-yellow' : 'badge-green');
   }
 }
@@ -797,6 +963,27 @@ async function detectJavaForTab(tab) {
   }
 }
 
+async function detectAntForTab(tab) {
+  try {
+    const info = await invoke('detect_ant_env');
+    globalAntInfo = info;
+    if (tab) tab.antInfo = info;
+  } catch (err) {
+    console.error('detect_ant_env error:', err);
+    const fallback = {
+      available: false,
+      version: null,
+      short_label: 'Not found',
+      ant_home: null,
+    };
+    globalAntInfo = fallback;
+    if (tab) tab.antInfo = fallback;
+  }
+  if (!tab || tab.id === activeTabId) {
+    renderFooterUI(tab || getActiveTab());
+  }
+}
+
 async function autoTestDatabaseForTab(tab) {
   if (!tab || !tab.projectPath || !tab.dbInfo || !tab.dbInfo.found || !tab.dbInfo.effective_server) {
     if (tab) {
@@ -806,7 +993,10 @@ async function autoTestDatabaseForTab(tab) {
         (tab.dbConnStatus === 'failed'
           ? 'database.properties missing or incomplete ? cannot test DB connection.'
           : '');
-      if (tab.id === activeTabId) renderFooterUI(tab);
+      if (tab.id === activeTabId) {
+        renderDatabaseConfigStatusBadge(tab);
+        renderFooterUI(tab);
+      }
     }
     return null;
   }
@@ -815,7 +1005,10 @@ async function autoTestDatabaseForTab(tab) {
   tab.dbConnSeq = seq;
   tab.dbConnStatus = 'testing';
   tab.dbConnMessage = 'Testing database connection...';
-  if (tab.id === activeTabId) renderFooterUI(tab);
+  if (tab.id === activeTabId) {
+    renderDatabaseConfigStatusBadge(tab);
+    renderFooterUI(tab);
+  }
 
   try {
     const res = await invoke('test_database_connection', { projectPath: tab.projectPath });
@@ -827,13 +1020,19 @@ async function autoTestDatabaseForTab(tab) {
       tab,
       `DB Auto-Test: ${tab.dbConnStatus.toUpperCase()} (${tab.dbConnMessage})`
     );
-    if (tab.id === activeTabId) renderFooterUI(tab);
+    if (tab.id === activeTabId) {
+      renderDatabaseConfigStatusBadge(tab);
+      renderFooterUI(tab);
+    }
     return res;
   } catch (err) {
     if (tab.dbConnSeq !== seq) return null;
     tab.dbConnStatus = 'failed';
     tab.dbConnMessage = String(err);
-    if (tab.id === activeTabId) renderFooterUI(tab);
+    if (tab.id === activeTabId) {
+      renderDatabaseConfigStatusBadge(tab);
+      renderFooterUI(tab);
+    }
     return null;
   }
 }
@@ -974,18 +1173,23 @@ function switchToTab(tabId) {
   void persistTabsState();
 }
 
-async function applyAutoConfigForActiveTab() {
+async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) {
   const tab = getActiveTab();
   if (!tab || !tab.projectPath) {
     showAlert('Auto Config', 'Please select a Web project directory first.', '[!]');
     return;
   }
 
-  const btn = document.getElementById('btn-auto-config');
+  if (tab.configAction) return;
+  tab.configAction = true;
+  const isSingle = !!targetKey;
+  const btn = triggerBtn || document.getElementById('btn-auto-config');
+  const origText = btn ? btn.textContent : '';
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   try {
     if (btn) {
       btn.disabled = true;
-      btn.textContent = 'Applying...';
+      btn.textContent = isSingle ? '...' : 'Applying...';
     }
     const req = {
       project_path: tab.projectPath,
@@ -1001,11 +1205,13 @@ async function applyAutoConfigForActiveTab() {
       property_dir: (document.getElementById('input-webxml-property-dir')?.value || '').trim() || null,
       propertie_location_dir: (document.getElementById('input-proploc-path')?.value || '').trim() || null,
       sync_web_lib_jars: !!document.getElementById('chk-sync-web-libs')?.checked,
+      target_key: targetKey || null,
     };
 
+    await captureConfigBaselines(tab, targetKey);
     const res = await invoke('run_web_auto_config', { req });
-    let combinedMsg = res.message || 'Auto Config complete.';
-    if (tab.runMode === 'prod') {
+    let combinedMsg = configResultMessage(res, targetKey);
+    if (!isSingle && tab.runMode === 'prod') {
       const antRes = await invoke('run_web_ant_auto_config', {
         projectPath: tab.projectPath,
         target: tab.selectedTarget || '',
@@ -1018,29 +1224,45 @@ async function applyAutoConfigForActiveTab() {
       await inspectAntProjectForTab(tab);
     }
     tab.inspection = res.inspection;
-    tab.footerStatus = `Auto Config Complete (${formatCurrentTime()})`;
+    tab.footerStatus = `${isSingle ? 'Config' : 'Auto Config'} Complete (${formatCurrentTime()})`;
     appendTabLog(tab, combinedMsg);
 
-    const dbInfo = await invoke('inspect_database_config', { projectPath: tab.projectPath }).catch(() => null);
-    tab.dbInfo = dbInfo;
+    const shouldRefreshDb = !isSingle || targetKey === 'database_properties';
+    const dbInfo = shouldRefreshDb
+      ? await invoke('inspect_database_config', { projectPath: tab.projectPath }).catch(() => null)
+      : tab.dbInfo;
+    if (shouldRefreshDb) tab.dbInfo = dbInfo;
 
+    if (isSingle) {
+      tab.activePreviewKey = targetKey;
+    }
     syncUIToActiveTab();
     await loadPreviewFileForTab(tab, tab.activePreviewKey);
-    void detectJavaForTab(tab);
-    if (dbInfo && dbInfo.found && dbInfo.effective_server) {
-      void autoTestDatabaseForTab(tab);
-    } else {
-      tab.dbConnStatus = 'failed';
-      tab.dbConnMessage =
-        (dbInfo && dbInfo.warning_message) ||
-        'database.properties missing or incomplete ? cannot test DB connection.';
-      renderFooterUI(tab);
+    if (!isSingle || targetKey === 'classpath_file') {
+      void detectJavaForTab(tab);
+    }
+    if (shouldRefreshDb) {
+      if (dbInfo && dbInfo.found && dbInfo.effective_server) {
+        void autoTestDatabaseForTab(tab);
+      } else {
+        tab.dbConnStatus = 'failed';
+        tab.dbConnMessage =
+          (dbInfo && dbInfo.warning_message) ||
+          'database.properties missing or incomplete ? cannot test DB connection.';
+        renderFooterUI(tab);
+      }
     }
 
+    const remaining = configStatusEntries(res.inspection).filter(entry =>
+      (!isSingle || entry.key === targetKey) && (!entry.file?.found || entry.file.needs_fix));
+    if (remaining.length) {
+      tab.footerStatus = 'Configuration needs attention: ' + remaining.length + ' file(s)';
+      combinedMsg += '\n\nStill needs attention:\n' + remaining.map(entry => entry.name + ': ' + (entry.file?.detail || 'File missing')).join('\n');
+    }
     showAlert(
-      'Web Auto Config Complete',
+      remaining.length ? 'Configuration Needs Attention' : isSingle ? 'Config Complete' : 'Web Auto Config Complete',
       escapeHtml(combinedMsg).replace(/\n/g, '<br>'),
-      '[OK]'
+      remaining.length ? '[!]' : '[OK]'
     );
   } catch (err) {
     appendTabLog(tab, `Auto Config Error: ${err}`);
@@ -1048,8 +1270,57 @@ async function applyAutoConfigForActiveTab() {
   } finally {
     if (btn) {
       btn.disabled = !(tab && tab.inspection && tab.inspection.is_valid_directory);
-      btn.textContent = 'Auto Config';
+      btn.textContent = origText || (isSingle ? 'Config' : 'Auto Config');
     }
+    tab.configAction = false;
+    if (tab.id === activeTabId) syncUIToActiveTab();
+  }
+}
+
+async function saveDatabaseModal(testAfterSave) {
+  const tab = getActiveTab();
+  if (!tab?.dbInfo?.found || tab.configAction) return;
+  const host = document.getElementById('modal-db-server').value.trim();
+  const database = document.getElementById('modal-db-name').value.trim();
+  const user = document.getElementById('modal-db-user').value.trim();
+  const password = document.getElementById('modal-db-password').value;
+  const result = document.getElementById('modal-db-test-result');
+  result.style.display = 'block';
+  if (!host || !database || !user) {
+    result.textContent = 'Enter Server, Database and User before saving.';
+    return;
+  }
+  tab.configAction = true;
+  result.textContent = 'Saving database.properties...';
+  try {
+    await captureConfigBaselines(tab, 'database_properties');
+    const saved = await invoke('run_web_auto_config', { req: {
+      project_path: tab.projectPath, target_key: 'database_properties',
+      db_host: host, db_name: database, db_user: user, db_password: password,
+    } });
+    tab.inspection = saved.inspection;
+    tab.dbInfo = await invoke('inspect_database_config', { projectPath: tab.projectPath });
+    tab.dbConnSeq = (tab.dbConnSeq || 0) + 1;
+    tab.dbConnStatus = 'idle';
+    tab.dbConnMessage = '';
+    if (tab.id === activeTabId) {
+      syncUIToActiveTab();
+      if (tab.activePreviewKey === 'database_properties') await loadPreviewFileForTab(tab, 'database_properties');
+    }
+    if (testAfterSave) {
+      result.textContent = 'Saved. Testing connection...';
+      await autoTestDatabaseForTab(tab);
+    }
+    if (tab.id === activeTabId) {
+      renderDatabaseModal(tab.dbInfo, tab);
+      if (!testAfterSave) { result.style.display = 'block'; result.textContent = 'Saved database.properties.'; }
+    }
+  } catch (error) {
+    result.style.display = 'block';
+    result.textContent = 'Save / test failed: ' + String(error);
+  } finally {
+    tab.configAction = false;
+    if (tab.id === activeTabId) syncUIToActiveTab();
   }
 }
 
@@ -1060,7 +1331,6 @@ function renderDatabaseModal(info, tab) {
   const nameEl = document.getElementById('modal-db-name');
   const userEl = document.getElementById('modal-db-user');
   const pwdEl = document.getElementById('modal-db-password');
-  const toggleBtn = document.getElementById('modal-btn-toggle-db-pwd');
   const urlEl = document.getElementById('modal-db-url');
   const propEl = document.getElementById('modal-db-prop-file');
   const testBtn = document.getElementById('modal-btn-test-db');
@@ -1074,23 +1344,16 @@ function renderDatabaseModal(info, tab) {
       : '<span class="badge badge-yellow">NOT FOUND</span>';
   }
   if (driverEl) driverEl.textContent = (info && info.driver) || (info && info.db_type) || '-';
-  if (serverEl) serverEl.textContent = (info && info.effective_server) || '-';
-  if (nameEl) nameEl.textContent = (info && info.database) || '-';
-  if (userEl) userEl.textContent = (info && info.user) || '-';
+  if (serverEl) serverEl.value = info?.effective_server || '';
+  if (nameEl) nameEl.value = info?.database || '';
+  if (userEl) userEl.value = info?.user || '';
 
-  const pwd = info && info.password;
-  if (pwdEl) {
-    if (!pwd) {
-      pwdEl.textContent = '-';
-      if (toggleBtn) toggleBtn.style.display = 'none';
-    } else {
-      pwdEl.textContent = dbPasswordVisible ? pwd : '*'.repeat(Math.min(Math.max(pwd.length, 6), 12));
-      if (toggleBtn) {
-        toggleBtn.style.display = 'inline-block';
-        toggleBtn.textContent = dbPasswordVisible ? 'Hide' : 'Show';
-      }
-    }
-  }
+  document.getElementById('modal-db-port').textContent = info?.port_or_instance || '-';
+  document.getElementById('modal-db-pool').textContent = info ? (info.init_pool || '-') + ' / ' + (info.max_pool || '-') : '-';
+  const warning = document.getElementById('modal-db-warning');
+  warning.textContent = info?.warning_message || '';
+  warning.style.display = info?.warning_message ? 'block' : 'none';
+  if (pwdEl) pwdEl.value = info?.password ?? '';
 
   if (urlEl) urlEl.textContent = (info && info.jdbc_url) || '-';
   const searchedDb = (tab && tab.inspection && tab.inspection.database_properties.expected_path) || '';
@@ -1098,6 +1361,8 @@ function renderDatabaseModal(info, tab) {
     propEl.textContent = (info && info.properties_file) || (searchedDb ? `${searchedDb} [Missing]` : '-');
   }
   if (testBtn) testBtn.disabled = !(tab && tab.projectPath && hasConfig);
+  document.getElementById('modal-btn-save-db').disabled = !(tab && tab.projectPath && hasConfig);
+  document.querySelectorAll('#modal-db .db-quick-input').forEach(input => { input.disabled = !hasConfig; });
   if (openBtn) openBtn.disabled = !(info && info.properties_file);
 
   if (resultEl) {
@@ -1114,42 +1379,41 @@ function renderDatabaseModal(info, tab) {
   }
 }
 
-function renderJavaModal(info) {
-  const statusEl = document.getElementById('modal-java-status');
-  const verEl = document.getElementById('modal-java-version');
-  const exeEl = document.getElementById('modal-java-exe');
-  const homeEl = document.getElementById('modal-java-home');
-  const homeVerEl = document.getElementById('modal-java-home-ver');
-  const cpJreEl = document.getElementById('modal-java-cp-jre');
-  const rawEl = document.getElementById('modal-java-raw');
+let tomcatCtxEditState = { mode: 'add', oldPath: '', oldSource: '' };
 
-  if (statusEl) {
-    statusEl.innerHTML =
-      info && info.found
-        ? '<span class="badge badge-green">DETECTED</span>'
-        : '<span class="badge badge-red">NOT FOUND</span>';
-  }
-  if (verEl) verEl.textContent = (info && info.path_version) || '-';
-  if (exeEl) exeEl.textContent = (info && info.java_exe) || '-';
-  if (homeEl) homeEl.textContent = (info && info.java_home) || '(not set)';
-  if (homeVerEl) homeVerEl.textContent = (info && info.java_home_version) || '-';
-  if (cpJreEl) cpJreEl.textContent = (info && info.classpath_jre) || '-';
-  if (rawEl) {
-    if (info && info.raw_version_output) {
-      rawEl.style.display = 'block';
-      rawEl.textContent = info.raw_version_output;
-    } else {
-      rawEl.style.display = 'none';
-    }
-  }
+function hideTomcatContextEditor() {
+  const box = document.getElementById('modal-tomcat-ctx-editor');
+  if (box) box.style.display = 'none';
 }
 
-function renderTomcatModal(info, noticeText = '') {
+function openTomcatContextEditor(mode = 'add', path = '', docBase = '', source = '') {
+  tomcatCtxEditState = { mode, oldPath: path, oldSource: source };
+  const box = document.getElementById('modal-tomcat-ctx-editor');
+  const pathIn = document.getElementById('tc-ctx-edit-path');
+  const docIn = document.getElementById('tc-ctx-edit-docbase');
+  const tab = getActiveTab();
+  const insp = tab && tab.inspection;
+
+  let nextPath = path;
+  let nextDoc = docBase;
+  if (mode === 'add' && !nextPath && insp && insp.is_valid_directory) {
+    nextPath = insp.current_portal_context_path || '';
+  }
+  if (!nextDoc && insp && insp.is_valid_directory && insp.project_path) {
+    nextDoc = `${insp.project_path.replace(/\\/g, '/')}/WebContent`;
+  }
+
+  if (pathIn) pathIn.value = nextPath;
+  if (docIn) docIn.value = nextDoc;
+  if (box) box.style.display = 'flex';
+  if (pathIn) pathIn.focus();
+}
+
+function renderTomcatModal(info) {
   lastTomcatInspection = info || null;
   const emptyBox = document.getElementById('modal-tomcat-empty-box');
   const emptyMsg = document.getElementById('modal-tomcat-empty-msg');
   const detailsWrap = document.getElementById('modal-tomcat-details');
-  const noticeEl = document.getElementById('modal-tomcat-notice');
   const statusEl = document.getElementById('modal-tomcat-status');
   const pathEl = document.getElementById('modal-tomcat-path');
   const serverSummaryEl = document.getElementById('modal-tomcat-server-summary');
@@ -1161,15 +1425,12 @@ function renderTomcatModal(info, noticeText = '') {
   const rolesEl = document.getElementById('modal-tomcat-roles');
   const usersBody = document.getElementById('modal-tomcat-users-body');
   const activateUsersBtn = document.getElementById('modal-btn-activate-tc-users');
-  const togglePwdBtn = document.getElementById('modal-btn-toggle-tc-pwd');
   const ctxCountBadge = document.getElementById('modal-tomcat-ctx-count');
   const ctxBody = document.getElementById('modal-tomcat-contexts-body');
-  const runModalBtn = document.getElementById('modal-btn-run-tomcat');
   const openServerBtn = document.getElementById('modal-btn-open-server-xml');
   const openUsersBtn = document.getElementById('modal-btn-open-tomcat-users');
 
   const isValid = !!(info && info.path_selected && info.valid_tomcat_dir);
-  if (runModalBtn) runModalBtn.disabled = !isValid;
   if (openServerBtn) {
     openServerBtn.disabled = !(info && info.server_xml_path);
     openServerBtn.dataset.filePath = (info && info.server_xml_path) || '';
@@ -1182,7 +1443,6 @@ function renderTomcatModal(info, noticeText = '') {
   if (!isValid) {
     if (emptyBox) emptyBox.style.display = 'flex';
     if (detailsWrap) detailsWrap.style.display = 'none';
-    if (noticeEl) noticeEl.style.display = 'none';
     if (emptyMsg) {
       emptyMsg.textContent =
         (info && info.error_message) ||
@@ -1193,15 +1453,6 @@ function renderTomcatModal(info, noticeText = '') {
 
   if (emptyBox) emptyBox.style.display = 'none';
   if (detailsWrap) detailsWrap.style.display = 'flex';
-  if (noticeEl) {
-    if (noticeText) {
-      noticeEl.style.display = 'block';
-      noticeEl.textContent = noticeText;
-    } else {
-      noticeEl.style.display = 'none';
-      noticeEl.textContent = '';
-    }
-  }
 
   if (statusEl) {
     statusEl.innerHTML = `<span class="badge badge-green">DETECTED</span> <span class="text-mono">${escapeHtml(info.runtime_name || 'Apache Tomcat')}</span>`;
@@ -1287,21 +1538,13 @@ function renderTomcatModal(info, noticeText = '') {
       ? `Uncomment ${info.commented_roles_count || 0} role(s) and ${info.commented_users_count || 0} user(s) in tomcat-users.xml`
       : 'Enable default manager-gui / admin-gui roles and admin user in tomcat-users.xml';
   }
-  if (togglePwdBtn) {
-    togglePwdBtn.style.display = users.length > 0 ? 'inline-block' : 'none';
-    togglePwdBtn.textContent = tomcatPasswordVisible ? 'Hide Passwords' : 'Show Passwords';
-  }
   if (usersBody) {
     if (users.length === 0) {
       usersBody.innerHTML = '<tr><td colspan="3">(No active users in conf/tomcat-users.xml)</td></tr>';
     } else {
       usersBody.innerHTML = users
         .map((u) => {
-          const pwd = u.password
-            ? tomcatPasswordVisible
-              ? u.password
-              : '*'.repeat(Math.min(Math.max(u.password.length, 6), 12))
-            : '(empty)';
+          const pwd = u.password || '(empty)';
           const rStr = (u.roles || []).join(', ') || '-';
           return `<tr><td class="text-mono">${escapeHtml(u.username)}</td><td class="text-mono">${escapeHtml(pwd)}</td><td class="text-mono">${escapeHtml(rStr)}</td></tr>`;
         })
@@ -1316,12 +1559,12 @@ function renderTomcatModal(info, noticeText = '') {
   }
   if (ctxBody) {
     if (contexts.length === 0) {
-      ctxBody.innerHTML = '<tr><td colspan="3">(No Context entries found)</td></tr>';
+      ctxBody.innerHTML = '<tr><td colspan="4">(No Context entries found)</td></tr>';
     } else {
       ctxBody.innerHTML = contexts
         .map((c) => {
           const cls = c.matches_project ? ' class="tomcat-row-matched"' : '';
-          return `<tr${cls}><td class="text-mono">${escapeHtml(c.path)}</td><td class="text-mono">${escapeHtml(c.source)}</td><td class="text-mono">${escapeHtml(c.doc_base || '-')}</td></tr>`;
+          return `<tr${cls}><td class="text-mono">${escapeHtml(c.path)}</td><td class="text-mono">${escapeHtml(c.source)}</td><td class="text-mono">${escapeHtml(c.doc_base || '-')}</td><td><div class="legend-actions"><button type="button" class="win95-btn btn-xs btn-ctx-update" data-path="${escapeHtml(c.path)}" data-source="${escapeHtml(c.source)}" data-docbase="${escapeHtml(c.doc_base || '')}">Update</button><button type="button" class="win95-btn btn-xs btn-ctx-remove" data-path="${escapeHtml(c.path)}" data-source="${escapeHtml(c.source)}">Remove</button></div></td></tr>`;
         })
         .join('');
     }
@@ -1342,7 +1585,6 @@ async function refreshTomcatModal(explicitTomcatPath = null, allowAutoActivate =
       tomcatPath: tcPath || null,
       projectPath: (tab && tab.projectPath) || null,
     });
-    let notice = '';
     if (
       allowAutoActivate &&
       info &&
@@ -1353,17 +1595,17 @@ async function refreshTomcatModal(explicitTomcatPath = null, allowAutoActivate =
       info.has_commented_users_or_roles
     ) {
       try {
-        notice = await invoke('activate_tomcat_users', { tomcatPath: info.tomcat_path });
+        const notice = await invoke('activate_tomcat_users', { tomcatPath: info.tomcat_path });
         info = await invoke('inspect_tomcat_config', {
           tomcatPath: info.tomcat_path,
           projectPath: (tab && tab.projectPath) || null,
         });
         if (tab) appendTabLog(tab, notice);
       } catch (actErr) {
-        notice = `Could not auto-activate tomcat-users.xml: ${actErr}`;
+        if (tab) appendTabLog(tab, `Could not auto-activate tomcat-users.xml: ${actErr}`);
       }
     }
-    renderTomcatModal(info, notice);
+    renderTomcatModal(info);
   } catch (err) {
     renderTomcatModal({
       path_selected: false,
@@ -1374,10 +1616,10 @@ async function refreshTomcatModal(explicitTomcatPath = null, allowAutoActivate =
 }
 
 async function openTomcatModal() {
-  tomcatPasswordVisible = false;
-  await refreshTomcatModal(null, true);
+  hideTomcatContextEditor();
   const modal = document.getElementById('modal-tomcat');
   if (modal) modal.style.display = 'flex';
+  await refreshTomcatModal(null, true);
 }
 
 function getCurrentTomcatPathForAction() {
@@ -1395,13 +1637,8 @@ function setCmdPanelVisible(visible) {
   cmdPanelVisible = !!visible;
   const panel = document.getElementById('tomcat-cmd-panel');
   const resizer = document.getElementById('cmd-panel-resizer');
-  const toggleBtn = document.getElementById('btn-toggle-cmd');
   if (panel) panel.style.display = cmdPanelVisible ? 'flex' : 'none';
   if (resizer) resizer.style.display = cmdPanelVisible ? 'block' : 'none';
-  if (toggleBtn) {
-    toggleBtn.textContent = cmdPanelVisible ? 'Hide CMD' : 'Show CMD';
-    toggleBtn.classList.toggle('btn-cmd-open', cmdPanelVisible);
-  }
   if (cmdPanelVisible) {
     renderCmdOutput(true);
   }
@@ -1456,6 +1693,8 @@ function updateTomcatCmdUI(status) {
   }
 
   const running = tomcatRunningState.running;
+  setStatusBadge(document.getElementById('tc-links-status'), running ? 'RUNNING' : 'STOPPED', running ? 'badge-green' : 'badge-gray');
+  document.getElementById('footer-links-btn').hidden = false;
   const badge = document.getElementById('cmd-status-badge');
   const hint = document.getElementById('cmd-url-hint');
   const startStopBtn = document.getElementById('btn-cmd-start-stop');
@@ -1504,7 +1743,10 @@ async function inspectAntProjectForTab(tab) {
     } else {
       tab.selectedTarget = '';
     }
-    if (tab.id === activeTabId) syncProductionModeUI(tab);
+    if (tab.id === activeTabId) {
+      syncProductionModeUI(tab);
+      renderFooterUI(tab);
+    }
     return scan;
   } catch (err) {
     console.error('scan_web_ant_project failed:', err);
@@ -1619,43 +1861,39 @@ async function handleRunAntBuild() {
 }
 
 function buildProjectLaunchUrls(baseUrlOverride = null) {
-  const tab = getActiveTab();
-  const baseRaw =
-    baseUrlOverride ||
-    tomcatRunningState.url ||
-    (lastTomcatInspection && lastTomcatInspection.configured_url) ||
-    'http://localhost:8080';
-  const base = String(baseRaw).trim().replace(/\/+$/, '');
-
-  const rawCtx =
-    (lastTomcatInspection && lastTomcatInspection.matched_context_path) ||
-    (document.getElementById('input-sso-context') &&
-      document.getElementById('input-sso-context').value.trim()) ||
-    (tab && tab.inspection && tab.inspection.project_name
-      ? `/${tab.inspection.project_name}`
-      : '');
-  const cleanCtx = rawCtx ? (rawCtx.startsWith('/') ? rawCtx : `/${rawCtx}`).replace(/\/+$/, '') : '';
-
+  const inspection = getActiveTab()?.inspection;
+  const tomcatBase = (baseUrlOverride || lastTomcatInspection?.configured_url || tomcatRunningState.url || 'http://localhost:8080').replace(/\/+$/, '');
   const links = [];
-  if (cleanCtx) {
-    links.push({
-      label: 'Project SubSystem Menu (.do)',
-      url: `${base}${cleanCtx}/testSubSystemMenu.do`,
-    });
-    links.push({
-      label: 'Project Context Root',
-      url: `${base}${cleanCtx}/`,
-    });
-  } else {
-    links.push({
-      label: 'Tomcat Base URL',
-      url: `${base}/`,
-    });
+  const rawContext = inspection?.current_portal_context_path?.trim();
+  if (rawContext) {
+    const context = '/' + rawContext.replace(/^\/+|\/+$/g, '');
+    const base = (inspection.current_portal_domain || tomcatBase).replace(/\/+$/, '');
+    const endpoint = /portal/i.test(inspection.project_name) ? 'portalMain.do' : 'testSubSystemMenu.do';
+    links.push({ label: inspection.project_name, url: base + (context === '/' ? '' : context) + '/' + endpoint });
   }
+  links.push({ label: 'Tomcat Manager', url: tomcatBase + '/manager/html' });
   return links;
 }
 
-function openTomcatReadyModal(baseUrlOverride = null) {
+async function openTomcatReadyModal(baseUrlOverride = null) {
+  const readyModal = document.getElementById('modal-tomcat-ready');
+  if (readyModal) readyModal.style.display = 'flex';
+  document.getElementById('tc-ready-links-list').replaceChildren();
+  document.getElementById('tc-ready-subtitle').textContent = 'Loading Tomcat contexts...';
+  setStatusBadge(document.getElementById('tc-links-status'), 'CHECKING...', 'badge-gray');
+  try {
+    updateTomcatCmdUI(await invoke('get_tomcat_cmd_state'));
+  } catch (error) {
+    setStatusBadge(document.getElementById('tc-links-status'), 'UNKNOWN', 'badge-yellow');
+    console.error('Cannot read Tomcat status', error);
+  }
+  try {
+    lastTomcatInspection = await invoke('inspect_tomcat_config', {
+      tomcatPath: tomcatRunningState.tomcat_path || getCurrentTomcatPathForAction() || null,
+      projectPath: null,
+    });
+  } catch (error) { console.error('Tomcat link inspection failed', error); }
+
   const modal = document.getElementById('modal-tomcat-ready');
   const listEl = document.getElementById('tc-ready-links-list');
   const subEl = document.getElementById('tc-ready-subtitle');
@@ -1663,7 +1901,7 @@ function openTomcatReadyModal(baseUrlOverride = null) {
 
   const links = buildProjectLaunchUrls(baseUrlOverride);
   if (subEl) {
-    subEl.textContent = `Apache Tomcat is running (${tomcatRunningState.url || baseUrlOverride || 'ready'}). Click a link to open:`;
+    subEl.textContent = getActiveTab()?.inspection?.current_portal_context_path ? 'Open the current project or Tomcat Manager.' : 'PortalContextPath is missing in ssoclient.properties. Only Tomcat Manager is available.';
   }
   listEl.innerHTML = links
     .map(
@@ -1678,7 +1916,6 @@ function openTomcatReadyModal(baseUrlOverride = null) {
     )
     .join('');
 
-  modal.style.display = 'flex';
 }
 
 async function handleRunTomcat(fromModal = false) {
@@ -1729,40 +1966,16 @@ async function handleRunTomcat(fromModal = false) {
   }
 }
 
-function formatPreviewUrlForIp(scheme, ip, port) {
-  const cleanIp = (ip || '').trim();
-  if (!cleanIp) return '-';
-  const s = scheme === 'https' ? 'https' : 'http';
-  const p = String(port || '').trim();
-  if (!p || (s === 'http' && p === '80') || (s === 'https' && p === '443')) {
-    return `${s}://${cleanIp}`;
-  }
-  return `${s}://${cleanIp}:${p}`;
-}
-
-function renderPublicIpModalPreview(preview, targetIpOverride = null) {
+function renderPublicIpModalPreview(preview) {
   if (!preview) return;
-  lastPublicIpPreview = preview;
 
-  const targetInput = document.getElementById('modal-pubip-target');
   const chipsWrap = document.getElementById('modal-pubip-chips');
-  const activeTarget =
-    (targetIpOverride !== null
-      ? targetIpOverride
-      : targetInput && targetInput.value.trim()) ||
-    preview.detected_ip ||
-    '';
-
-  if (targetInput && targetIpOverride !== null) {
-    targetInput.value = activeTarget;
-  }
-
   if (chipsWrap) {
     const ifaces = preview.interfaces || [];
     if (ifaces.length > 0) {
       chipsWrap.innerHTML = ifaces
         .map((iface) => {
-          const activeCls = iface.ip === activeTarget ? ' is-active' : '';
+          const primCls = iface.is_primary ? ' is-primary' : '';
           const virtCls = iface.is_virtual ? ' is-virtual' : '';
           const openCls = iface.port_reachable ? ' is-open' : '';
           const prefix = iface.is_virtual ? '[Virtual] ' : '';
@@ -1771,87 +1984,24 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
             iface.ip === 'localhost'
               ? `localhost${openSuffix}`
               : `${prefix}${iface.interface_name}: ${iface.ip}${openSuffix}`;
-          return `<button type="button" class="win95-btn btn-xs pubip-chip-btn${activeCls}${virtCls}${openCls}" data-ip="${escapeHtml(iface.ip)}" title="${escapeHtml(iface.interface_name)} (${escapeHtml(iface.ip)})">${escapeHtml(label)}</button>`;
+          return `<span class="pubip-ip-tag text-mono${primCls}${virtCls}${openCls}" title="${escapeHtml(iface.interface_name)} (${escapeHtml(iface.ip)})">${escapeHtml(label)}</span>`;
         })
         .join('');
     } else {
       const ips = preview.available_ips || [];
       chipsWrap.innerHTML = ips
-        .map((ip) => {
-          const cls = ip === activeTarget ? ' is-active' : '';
-          return `<button type="button" class="win95-btn btn-xs pubip-chip-btn${cls}" data-ip="${escapeHtml(ip)}">${escapeHtml(ip)}</button>`;
-        })
+        .map((ip) => `<span class="pubip-ip-tag text-mono">${escapeHtml(ip)}</span>`)
         .join('');
     }
   }
 
-  const newUrl = formatPreviewUrlForIp(preview.http_scheme, activeTarget, preview.http_port);
-
-  const setOldNewPair = (oldId, newId, oldVal, newVal, available = true) => {
-    const oldEl = document.getElementById(oldId);
-    const newEl = document.getElementById(newId);
-    if (!available) {
-      if (oldEl) {
-        oldEl.textContent = '(Not found)';
-        oldEl.className = 'text-mono pubip-same-val';
-      }
-      if (newEl) {
-        newEl.textContent = '(Not changed)';
-        newEl.className = 'text-mono pubip-same-val';
-      }
-      return;
-    }
-    const same =
-      String(oldVal || '').trim().toLowerCase() === String(newVal || '').trim().toLowerCase();
-    if (oldEl) {
-      oldEl.textContent = oldVal || '(empty)';
-      oldEl.className = `text-mono ${same ? 'pubip-same-val' : 'pubip-old-val'}`;
-    }
-    if (newEl) {
-      newEl.textContent = newVal || '-';
-      newEl.className = `text-mono ${same ? 'pubip-same-val' : 'pubip-new-val'}`;
-    }
-  };
-
-  setOldNewPair(
-    'pubip-old-tc-host',
-    'pubip-new-tc-host',
-    preview.tomcat_old_host,
-    activeTarget,
-    !!preview.tomcat_found
-  );
-  setOldNewPair(
-    'pubip-old-tc-url',
-    'pubip-new-tc-url',
-    preview.tomcat_old_url,
-    newUrl,
-    !!preview.tomcat_found
-  );
-  setOldNewPair(
-    'pubip-old-sso-ip',
-    'pubip-new-sso-ip',
-    preview.sso_old_ip,
-    activeTarget,
-    !!preview.sso_found
-  );
-  setOldNewPair(
-    'pubip-old-sso-domain',
-    'pubip-new-sso-domain',
-    preview.sso_old_domain,
-    newUrl,
-    !!preview.sso_found
-  );
-
-  // Port listen, active Open IPs, Windows Firewall, and portproxy state
   const ps = preview.port_status || {};
   const portNum = ps.port || Number(preview.http_port) || 8080;
   const openIpsEl = document.getElementById('pubip-open-ips-status');
-  const copyExtBtn = document.getElementById('modal-btn-copy-ext-url');
   const listenEl = document.getElementById('pubip-port-listen-status');
   const fwEl = document.getElementById('pubip-fw-status');
   const fwPortIn = document.getElementById('pubip-fw-port');
   const openPortBtn = document.getElementById('modal-btn-open-port');
-  const closePortBtn = document.getElementById('modal-btn-close-port');
   const pfListenIn = document.getElementById('pubip-pf-listen-port');
   const pfTargetPortIn = document.getElementById('pubip-pf-target-port');
   const pfBody = document.getElementById('modal-pubip-pf-body');
@@ -1860,7 +2010,7 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
   if (openIpsEl) {
     let extBadgeCls = 'badge-red';
     let extBadgeTxt = 'UNREACHABLE';
-    let extMsg = `Port ${portNum} is bound (${(ps.bind_addresses || []).join(', ')}), but external IP probe did not respond.`;
+    let extMsg = `Port ${portNum} (${(ps.bind_addresses || []).join(', ') || 'not reachable'})`;
     if (openExtIps.length > 0 && ps.firewall_rule_open) {
       extBadgeCls = 'badge-green';
       extBadgeTxt = 'READY';
@@ -1868,31 +2018,17 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
     } else if (openExtIps.length > 0 && !ps.firewall_rule_open) {
       extBadgeCls = 'badge-yellow';
       extBadgeTxt = 'FIREWALL CLOSED';
-      extMsg = `Open locally on ${openExtIps.map((ip) => `${ip}:${portNum}`).join(', ')} - click "Open Port ${portNum}" to allow external PCs`;
+      extMsg = `${openExtIps.map((ip) => `${ip}:${portNum}`).join(', ')} (click Open Port)`;
     } else if (!ps.is_listening) {
       extBadgeCls = 'badge-yellow';
       extBadgeTxt = 'NOT LISTENING';
-      extMsg = `No TCP listener on port ${portNum}. Start Tomcat or add a Port Forward.`;
+      extMsg = `Port ${portNum} stopped`;
     } else if (!ps.bound_external) {
       extBadgeCls = 'badge-red';
       extBadgeTxt = 'LOCALHOST ONLY';
-      extMsg = `Only 127.0.0.1:${portNum} is listening - add Port Forward (0.0.0.0:${portNum} -> 127.0.0.1:${portNum}) or Apply Public IP.`;
+      extMsg = `127.0.0.1:${portNum} only - click Forward`;
     }
     openIpsEl.innerHTML = `<span class="badge ${extBadgeCls}">${extBadgeTxt}</span> <span class="text-mono">${escapeHtml(extMsg)}</span>`;
-  }
-  if (copyExtBtn) {
-    const extTarget =
-      activeTarget && activeTarget !== 'localhost' && !activeTarget.startsWith('127.')
-        ? activeTarget
-        : openExtIps[0] || (preview.detected_ip !== 'localhost' ? preview.detected_ip : '');
-    if (extTarget) {
-      const extUrl = formatPreviewUrlForIp(preview.http_scheme, extTarget, portNum);
-      copyExtBtn.dataset.url = extUrl;
-      copyExtBtn.title = `Copy ${extUrl}`;
-      copyExtBtn.style.display = 'inline-block';
-    } else {
-      copyExtBtn.style.display = 'none';
-    }
   }
 
   if (listenEl) {
@@ -1902,48 +2038,44 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
         ? 'badge-green'
         : 'badge-red';
     const badgeTxt = !ps.is_listening
-      ? 'NOT LISTENING'
+      ? 'STOPPED'
       : ps.bound_external
         ? 'EXTERNAL OK'
         : 'LOCALHOST ONLY';
-    listenEl.innerHTML = `<span class="badge ${badgeCls}">${badgeTxt}</span> <span class="text-mono">${escapeHtml(ps.listening_detail || `Port ${portNum}`)}</span>`;
+    const bindTxt = (ps.bind_addresses || []).length > 0
+      ? `${(ps.bind_addresses || []).join(', ')}:${portNum}`
+      : `Port ${portNum}`;
+    listenEl.innerHTML = `<span class="badge ${badgeCls}">${badgeTxt}</span> <span class="text-mono">${escapeHtml(bindTxt)}</span>`;
   }
 
   if (fwEl) {
     const fwOpen = !!ps.firewall_rule_open;
-    fwEl.innerHTML = `<span class="badge ${fwOpen ? 'badge-green' : 'badge-red'}">${fwOpen ? 'OPEN' : 'CLOSED'}</span> <span class="text-mono">${escapeHtml(ps.firewall_detail || '')}</span>`;
+    fwEl.innerHTML = `<span class="badge ${fwOpen ? 'badge-green' : 'badge-red'}">${fwOpen ? 'OPEN' : 'CLOSED'}</span>`;
   }
-  if (fwPortIn && (!fwPortIn.value || targetIpOverride === preview.detected_ip || targetIpOverride === null)) {
+  if (fwPortIn && !fwPortIn.value) {
     fwPortIn.value = String(portNum);
   }
   if (openPortBtn) {
-    openPortBtn.textContent = ps.managed_firewall_rule_open
-      ? `Re-open Port ${portNum}`
-      : `Open Port ${portNum}`;
+    openPortBtn.textContent = 'Open Port';
     openPortBtn.dataset.port = String(portNum);
   }
-  if (closePortBtn) {
-    closePortBtn.style.display = ps.managed_firewall_rule_open ? 'inline-block' : 'none';
-    closePortBtn.textContent = `Close Port ${portNum}`;
-    closePortBtn.dataset.port = String(portNum);
-  }
 
-  if (pfListenIn && (!pfListenIn.value || targetIpOverride === null || targetIpOverride === preview.detected_ip)) {
+  if (pfListenIn && !pfListenIn.value) {
     pfListenIn.value = String(portNum);
   }
-  if (pfTargetPortIn && (!pfTargetPortIn.value || targetIpOverride === preview.detected_ip)) {
+  if (pfTargetPortIn && !pfTargetPortIn.value) {
     pfTargetPortIn.value = String(Number(preview.http_port) || portNum);
   }
 
   const pfList = ps.port_forwards || [];
   if (pfBody) {
     if (pfList.length === 0) {
-      pfBody.innerHTML = '<tr><td colspan="4">(No active port forward rules)</td></tr>';
+      pfBody.innerHTML = '<tr><td colspan="3">(No active port forwards)</td></tr>';
     } else {
       pfBody.innerHTML = pfList
         .map(
           (r) =>
-            `<tr><td class="text-mono">${escapeHtml(r.listen_address)}:${escapeHtml(r.listen_port)}</td><td class="text-mono">${escapeHtml(r.connect_address)}:${escapeHtml(r.connect_port)}</td><td><span class="badge ${String(r.mode || '').includes('No Admin') ? 'badge-green' : 'badge-gray'}">${escapeHtml(r.mode || 'netsh (Admin)')}</span></td><td><button type="button" class="win95-btn btn-xs btn-del-pf" data-addr="${escapeHtml(r.listen_address)}" data-port="${escapeHtml(r.listen_port)}" data-mode="${escapeHtml(r.mode || '')}">Remove</button></td></tr>`
+            `<tr><td class="text-mono">Port ${escapeHtml(r.listen_port)} (${escapeHtml(r.listen_address)})</td><td class="text-mono">${escapeHtml(r.connect_address)}:${escapeHtml(r.connect_port)}</td><td><button type="button" class="win95-btn btn-xs btn-del-pf" data-addr="${escapeHtml(r.listen_address)}" data-port="${escapeHtml(r.listen_port)}" data-mode="${escapeHtml(r.mode || '')}">Remove</button></td></tr>`
         )
         .join('');
     }
@@ -1953,31 +2085,23 @@ function renderPublicIpModalPreview(preview, targetIpOverride = null) {
 function setPublicIpModalLoading(isLoading, text = '') {
   const bar = document.getElementById('modal-pubip-loading');
   const txt = document.getElementById('modal-pubip-loading-text');
-  const applyBtn = document.getElementById('modal-btn-apply-pubip');
-  const redetectBtn = document.getElementById('modal-btn-redetect-pubip');
-  const targetInput = document.getElementById('modal-pubip-target');
   const fwPortIn = document.getElementById('pubip-fw-port');
-  const checkPortBtn = document.getElementById('modal-btn-check-port');
   const openPortBtn = document.getElementById('modal-btn-open-port');
-  const closePortBtn = document.getElementById('modal-btn-close-port');
-  const pfModeSel = document.getElementById('pubip-pf-mode');
+  const pfListenIn = document.getElementById('pubip-pf-listen-port');
+  const pfTargetIpIn = document.getElementById('pubip-pf-target-ip');
+  const pfTargetPortIn = document.getElementById('pubip-pf-target-port');
   const addPfBtn = document.getElementById('modal-btn-add-pf');
-  const copyExtBtn = document.getElementById('modal-btn-copy-ext-url');
 
   if (bar) bar.style.display = isLoading ? 'flex' : 'none';
   if (txt && text) txt.textContent = text;
-  if (applyBtn) applyBtn.disabled = !!isLoading;
-  if (redetectBtn) redetectBtn.disabled = !!isLoading;
-  if (targetInput) targetInput.disabled = !!isLoading;
   if (fwPortIn) fwPortIn.disabled = !!isLoading;
-  if (checkPortBtn) checkPortBtn.disabled = !!isLoading;
   if (openPortBtn) openPortBtn.disabled = !!isLoading;
-  if (closePortBtn) closePortBtn.disabled = !!isLoading;
-  if (pfModeSel) pfModeSel.disabled = !!isLoading;
+  if (pfListenIn) pfListenIn.disabled = !!isLoading;
+  if (pfTargetIpIn) pfTargetIpIn.disabled = !!isLoading;
+  if (pfTargetPortIn) pfTargetPortIn.disabled = !!isLoading;
   if (addPfBtn) addPfBtn.disabled = !!isLoading;
-  if (copyExtBtn) copyExtBtn.disabled = !!isLoading;
   document
-    .querySelectorAll('#modal-pubip-chips .pubip-chip-btn, #modal-pubip-pf-body .btn-del-pf')
+    .querySelectorAll('#modal-pubip-pf-body .btn-del-pf')
     .forEach((b) => {
       b.disabled = !!isLoading;
     });
@@ -1993,27 +2117,17 @@ async function openPublicIpModal(resetResult = true) {
     resultEl.textContent = '';
   }
 
-  // Show modal immediately so user sees instant feedback + loading bar
   if (modal) modal.style.display = 'flex';
-  if (!lastPublicIpPreview) {
-    const targetInput = document.getElementById('modal-pubip-target');
-    if (targetInput) targetInput.value = '';
-    ['pubip-old-tc-host', 'pubip-new-tc-host', 'pubip-old-tc-url', 'pubip-new-tc-url', 'pubip-old-sso-ip', 'pubip-new-sso-ip', 'pubip-old-sso-domain', 'pubip-new-sso-domain'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.textContent = 'Detecting...';
-        el.className = 'text-mono pubip-same-val';
-      }
-    });
-  }
-  setPublicIpModalLoading(true, 'Detecting machine IP & inspecting Tomcat / SSO configs...');
+  setPublicIpModalLoading(true, 'Detecting current IP & open ports...');
 
   try {
+    const checkPort = Number(document.getElementById('pubip-fw-port')?.value || 0) || null;
     const preview = await invoke('preview_public_ip', {
       projectPath: (tab && tab.projectPath) || null,
       tomcatPath: tcPath || null,
+      checkPort,
     });
-    renderPublicIpModalPreview(preview, preview.detected_ip);
+    renderPublicIpModalPreview(preview);
   } catch (err) {
     if (resultEl) {
       resultEl.style.display = 'block';
@@ -2022,74 +2136,6 @@ async function openPublicIpModal(resetResult = true) {
       showAlert('Public IP Error', escapeHtml(String(err)), '[X]');
     }
   } finally {
-    setPublicIpModalLoading(false);
-  }
-}
-
-async function applyPublicIpFromModal() {
-  const tab = getActiveTab();
-  const tcPath = getCurrentTomcatPathForAction();
-  const targetInput = document.getElementById('modal-pubip-target');
-  const targetIp = targetInput ? targetInput.value.trim() : '';
-  if (!targetIp) {
-    showAlert('Public IP', 'Please enter or select a Target IP / Host.', '[!]');
-    return;
-  }
-
-  const applyBtn = document.getElementById('modal-btn-apply-pubip');
-  const resultEl = document.getElementById('modal-pubip-result');
-  setPublicIpModalLoading(true, `Applying Public IP (${targetIp}) & refreshing configs...`);
-  try {
-    if (applyBtn) {
-      applyBtn.textContent = 'Applying...';
-    }
-    const res = await invoke('apply_public_ip', {
-      projectPath: (tab && tab.projectPath) || null,
-      tomcatPath: tcPath || null,
-      targetIp,
-    });
-
-    const ssoDomEl = document.getElementById('input-sso-domain');
-    if (ssoDomEl && res && res.target_url) {
-      ssoDomEl.value = res.target_url;
-    }
-    if (tab) {
-      tab.footerStatus = `Public IP -> ${res.ip} (${formatCurrentTime()})`;
-      appendTabLog(tab, res.message || `Applied Public IP ${res.ip}`);
-      if (tab.projectPath) {
-        await inspectWebProjectForTab(tab, tab.projectPath);
-      } else {
-        renderFooterUI(tab);
-      }
-    }
-    const tcModal = document.getElementById('modal-tomcat');
-    if (tcModal && tcModal.style.display === 'flex') {
-      await refreshTomcatModal(tcPath, false);
-    }
-
-    const updatedPreview = await invoke('preview_public_ip', {
-      projectPath: (tab && tab.projectPath) || null,
-      tomcatPath: tcPath || null,
-    }).catch(() => null);
-    if (updatedPreview) {
-      renderPublicIpModalPreview(updatedPreview, res.ip);
-    }
-    if (resultEl) {
-      resultEl.style.display = 'block';
-      resultEl.innerHTML = `<span class="badge badge-green">APPLIED</span> ${escapeHtml(
-        res.message || `Updated to ${res.target_url}`
-      ).replace(/\n/g, '<br>')}`;
-    }
-  } catch (err) {
-    if (tab) appendTabLog(tab, `Public IP Error: ${err}`);
-    if (resultEl) {
-      resultEl.style.display = 'block';
-      resultEl.innerHTML = `<span class="badge badge-red">ERROR</span> ${escapeHtml(String(err))}`;
-    }
-  } finally {
-    if (applyBtn) {
-      applyBtn.textContent = 'Apply IP';
-    }
     setPublicIpModalLoading(false);
   }
 }
@@ -2142,15 +2188,27 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  document.getElementById('btn-auto-config').addEventListener('click', applyAutoConfigForActiveTab);
+  document.getElementById('btn-auto-config').addEventListener('click', () => {
+    void applyAutoConfigForActiveTab(null);
+  });
+  document.getElementById('left-config-pane').addEventListener('click', (e) => {
+    const resetBtn = e.target.closest ? e.target.closest('.btn-cfg-reset') : null;
+    if (resetBtn) {
+      e.stopPropagation();
+      void resetConfiguration(resetBtn.dataset.configKey);
+      return;
+    }
+    const cfgBtn = e.target.closest ? e.target.closest('.btn-cfg-single') : null;
+    if (!cfgBtn) return;
+    e.stopPropagation();
+    const key = cfgBtn.dataset.configKey;
+    if (key) void applyAutoConfigForActiveTab(key, cfgBtn);
+  });
   document.getElementById('btn-run-tomcat').addEventListener('click', () => {
     void handleRunTomcat(false);
   });
   document.getElementById('btn-public-ip').addEventListener('click', () => {
     void openPublicIpModal(true);
-  });
-  document.getElementById('btn-toggle-cmd').addEventListener('click', () => {
-    setCmdPanelVisible(!cmdPanelVisible);
   });
   document.getElementById('btn-cmd-hide').addEventListener('click', () => {
     setCmdPanelVisible(false);
@@ -2193,23 +2251,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('modal-public-ip').style.display = 'none';
   };
   document.getElementById('btn-close-modal-pubip').addEventListener('click', closePublicIpModal);
-  document.getElementById('modal-btn-close-pubip').addEventListener('click', closePublicIpModal);
-  document.getElementById('modal-btn-apply-pubip').addEventListener('click', () => {
-    void applyPublicIpFromModal();
-  });
-  document.getElementById('modal-btn-redetect-pubip').addEventListener('click', () => {
-    void openPublicIpModal(false);
-  });
-  document.getElementById('modal-pubip-target').addEventListener('input', (e) => {
-    if (lastPublicIpPreview) {
-      renderPublicIpModalPreview(lastPublicIpPreview, e.target.value);
-    }
-  });
-  document.getElementById('modal-pubip-chips').addEventListener('click', (e) => {
-    const chip = e.target.closest ? e.target.closest('.pubip-chip-btn') : null;
-    if (!chip || !chip.dataset.ip || !lastPublicIpPreview) return;
-    renderPublicIpModalPreview(lastPublicIpPreview, chip.dataset.ip);
-  });
 
   const runNetworkHelperAction = async (loadingText, fn, checkPortAfter = null) => {
     const resultEl = document.getElementById('modal-pubip-result');
@@ -2226,7 +2267,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         checkPort: effectivePort,
       }).catch(() => null);
       if (updatedPreview) {
-        renderPublicIpModalPreview(updatedPreview, null);
+        renderPublicIpModalPreview(updatedPreview);
       }
       if (resultEl && msg !== null && msg !== undefined && String(msg).trim() !== '') {
         resultEl.style.display = 'block';
@@ -2243,43 +2284,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  document.getElementById('modal-btn-copy-ext-url').addEventListener('click', async () => {
-    const btn = document.getElementById('modal-btn-copy-ext-url');
-    const url = btn?.dataset.url || '';
-    if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      const resultEl = document.getElementById('modal-pubip-result');
-      if (resultEl) {
-        resultEl.style.display = 'block';
-        resultEl.innerHTML = `<span class="badge badge-green">COPIED</span> External URL copied: <code>${escapeHtml(url)}</code>`;
-      }
-    } catch (err) {
-      showAlert('Copy URL', `External URL: ${url}`, '[i]');
+  document.getElementById('pubip-fw-port').addEventListener('change', () => {
+    const port = Number(document.getElementById('pubip-fw-port')?.value || 0);
+    if (port >= 1 && port <= 65535) {
+      void runNetworkHelperAction(
+        `Checking port ${port} status...`,
+        async () => null,
+        port
+      );
     }
-  });
-
-  document.getElementById('modal-btn-check-port').addEventListener('click', () => {
-    const fwPortIn = document.getElementById('pubip-fw-port');
-    const port = Number(fwPortIn?.value || 0);
-    if (!port || port < 1 || port > 65535) {
-      showAlert('Check Port', 'Please enter a valid TCP port (1-65535).', '[!]');
-      return;
-    }
-    void runNetworkHelperAction(
-      `Probing open IPs, TCP listener & Firewall for port ${port}...`,
-      async () => `Checked TCP port ${port} across local machine interfaces.`,
-      port
-    );
   });
 
   document.getElementById('modal-btn-open-port').addEventListener('click', () => {
     const btn = document.getElementById('modal-btn-open-port');
     const port = Number(
       document.getElementById('pubip-fw-port')?.value ||
-        btn?.dataset.port ||
-        document.getElementById('pubip-pf-listen-port')?.value ||
-        8080
+      btn?.dataset.port ||
+      document.getElementById('pubip-pf-listen-port')?.value ||
+      8080
     );
     if (!port || port < 1 || port > 65535) {
       showAlert('Open Port', 'Please enter a valid TCP port (1-65535).', '[!]');
@@ -2291,46 +2313,23 @@ window.addEventListener('DOMContentLoaded', async () => {
       port
     );
   });
-  document.getElementById('modal-btn-close-port').addEventListener('click', () => {
-    const btn = document.getElementById('modal-btn-close-port');
-    const port = Number(
-      document.getElementById('pubip-fw-port')?.value ||
-        btn?.dataset.port ||
-        document.getElementById('pubip-pf-listen-port')?.value ||
-        8080
-    );
-    if (!port || port < 1 || port > 65535) {
-      showAlert('Close Port', 'Please enter a valid TCP port (1-65535).', '[!]');
-      return;
-    }
-    void runNetworkHelperAction(
-      `Closing Windows Firewall rule for TCP port ${port} (Approve UAC prompt if shown)...`,
-      () => invoke('close_firewall_port', { port }),
-      port
-    );
-  });
   document.getElementById('modal-btn-add-pf').addEventListener('click', () => {
     const listenPort = Number(document.getElementById('pubip-pf-listen-port')?.value || 0);
     const connectAddress = (document.getElementById('pubip-pf-target-ip')?.value || '127.0.0.1').trim();
     const connectPort = Number(document.getElementById('pubip-pf-target-port')?.value || 0);
-    const mode = document.getElementById('pubip-pf-mode')?.value || 'netsh';
     if (!listenPort || !connectPort) {
-      showAlert('Port Forward', 'Please enter valid Listen and Target ports (1-65535).', '[!]');
+      showAlert('Port Forward', 'Please enter valid Public and Local ports (1-65535).', '[!]');
       return;
     }
-    const isNetsh = mode === 'netsh';
-    const loadingMsg = isNetsh
-      ? `Configuring Windows netsh portproxy 0.0.0.0:${listenPort} -> ${connectAddress}:${connectPort} & opening Firewall (Approve UAC)...`
-      : `Starting User-Space Port Forward :${listenPort} -> ${connectAddress}:${connectPort} (No Admin)...`;
     void runNetworkHelperAction(
-      loadingMsg,
+      `Forwarding Public Port ${listenPort} -> ${connectAddress}:${connectPort} & opening Firewall (Approve UAC)...`,
       () =>
         invoke('add_port_forward', {
           listenPort,
           connectAddress,
           connectPort,
-          mode,
-          openFirewall: isNetsh,
+          mode: 'netsh',
+          openFirewall: true,
         }),
       listenPort
     );
@@ -2403,33 +2402,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     const tab = getActiveTab();
     if (tab) await invoke('cancel_web_ant_build', { tabId: tab.id }).catch(() => { });
   });
+  document.getElementById('footer-links-btn').addEventListener('click', () => { void openTomcatReadyModal(); });
   document.getElementById('btn-cmd-open-url').addEventListener('click', () => {
     openTomcatReadyModal(tomcatRunningState.url);
-  });
-  document.getElementById('modal-btn-update-context').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    const tcPath = getCurrentTomcatPathForAction();
-    if (!tcPath || !tab || !tab.projectPath) {
-      showAlert('Update Context', 'Please select both a Web project and a Tomcat directory first.', '[!]');
-      return;
-    }
-    try {
-      const ctxPath = document.getElementById('input-sso-context')?.value?.trim() || null;
-      const msg = await invoke('update_tomcat_context', {
-        tomcatPath: tcPath,
-        projectPath: tab.projectPath,
-        contextPath: ctxPath,
-      });
-      appendTabLog(tab, msg);
-      await refreshTomcatModal(tcPath, false);
-      const noticeEl = document.getElementById('modal-tomcat-notice');
-      if (noticeEl) {
-        noticeEl.style.display = 'block';
-        noticeEl.textContent = msg;
-      }
-    } catch (err) {
-      showAlert('Update Context Error', escapeHtml(String(err)), '[X]');
-    }
   });
   const closeTcReadyModal = () => {
     document.getElementById('modal-tomcat-ready').style.display = 'none';
@@ -2452,26 +2427,18 @@ window.addEventListener('DOMContentLoaded', async () => {
       setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
     }
   });
-  document.getElementById('btn-rescan-project').addEventListener('click', async () => {
+  document.addEventListener('keydown', async (event) => {
+    if (event.key !== 'F5') return;
+    event.preventDefault();
     const tab = getActiveTab();
-    if (tab && tab.projectPath) await inspectWebProjectForTab(tab, tab.projectPath);
-  });
-  document.getElementById('btn-open-project-dir').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (tab && tab.projectPath) await invoke('open_path_in_explorer', { path: tab.projectPath });
+    if (event.repeat || !tab?.projectPath || tab.configAction || tab.rescanning) return;
+    if (tab.previewDirty && !window.confirm('Discard unsaved edits and re-scan the project?')) return;
+    tab.rescanning = true;
+    try { await inspectWebProjectForTab(tab, tab.projectPath); }
+    finally { tab.rescanning = false; }
   });
 
-  document.getElementById('btn-reset-defaults').addEventListener('click', () => {
-    const tab = getActiveTab();
-    document.getElementById('input-db-host').value = '10.51.162.54\\YSZY_UT';
-    document.getElementById('input-db-name').value = 'UT_013';
-    document.getElementById('input-db-user').value = 'UT_013';
-    document.getElementById('input-db-password').value = 'UT_013';
-    document.getElementById('input-sso-domain').value = 'http://localhost:8080';
-    if (tab && tab.inspection) {
-      document.getElementById('input-sso-context').value = `/${tab.inspection.project_name}`;
-    }
-  });
+  document.getElementById('btn-reset-all').addEventListener('click', () => { void resetAllConfiguration(); });
 
   const pickTomcatFolder = async (refreshModalAfter = false) => {
     const folder = await invoke('pick_folder');
@@ -2509,24 +2476,93 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   // Tomcat Modal handlers
   const closeTomcatModal = () => {
+    hideTomcatContextEditor();
     document.getElementById('modal-tomcat').style.display = 'none';
   };
   document.getElementById('btn-close-modal-tomcat').addEventListener('click', closeTomcatModal);
-  document.getElementById('modal-btn-close-tomcat').addEventListener('click', closeTomcatModal);
   document.getElementById('modal-btn-pick-tomcat-empty').addEventListener('click', () => {
     void pickTomcatFolder(true);
   });
   document.getElementById('modal-btn-browse-tomcat-inline').addEventListener('click', () => {
     void pickTomcatFolder(true);
   });
-  document.getElementById('modal-btn-browse-tomcat').addEventListener('click', () => {
-    void pickTomcatFolder(true);
-  });
   document.getElementById('modal-btn-rescan-tomcat').addEventListener('click', () => {
     void refreshTomcatModal(null, false);
   });
-  document.getElementById('modal-btn-run-tomcat').addEventListener('click', () => {
-    void handleRunTomcat(true);
+  document.getElementById('modal-btn-add-context').addEventListener('click', () => {
+    openTomcatContextEditor('add');
+  });
+  document.getElementById('tc-ctx-edit-cancel').addEventListener('click', hideTomcatContextEditor);
+  document.getElementById('tc-ctx-edit-use-proj').addEventListener('click', () => {
+    const tab = getActiveTab();
+    const insp = tab && tab.inspection;
+    if (!insp || !insp.is_valid_directory) return;
+    const pathIn = document.getElementById('tc-ctx-edit-path');
+    const docIn = document.getElementById('tc-ctx-edit-docbase');
+    if (pathIn) {
+      pathIn.value = insp.current_portal_context_path || '';
+    }
+    if (docIn) {
+      docIn.value = `${insp.project_path.replace(/\\/g, '/')}/WebContent`;
+    }
+  });
+  document.getElementById('tc-ctx-edit-save').addEventListener('click', async () => {
+    const tcPath = getCurrentTomcatPathForAction();
+    const ctxPath = document.getElementById('tc-ctx-edit-path')?.value?.trim() || '';
+    const docBase = document.getElementById('tc-ctx-edit-docbase')?.value?.trim() || '';
+    if (!tcPath || !ctxPath || !docBase) {
+      showAlert('Tomcat Context', 'Please enter both Context Path and docBase.', '[!]');
+      return;
+    }
+    try {
+      const msg = await invoke('save_tomcat_context', {
+        tomcatPath: tcPath,
+        contextPath: ctxPath,
+        docBase,
+        oldContextPath: tomcatCtxEditState.mode === 'update' ? tomcatCtxEditState.oldPath : null,
+        oldSource: tomcatCtxEditState.mode === 'update' ? tomcatCtxEditState.oldSource : null,
+      });
+      const tab = getActiveTab();
+      if (tab) appendTabLog(tab, msg);
+      hideTomcatContextEditor();
+      await refreshTomcatModal(tcPath, false);
+    } catch (err) {
+      showAlert('Save Context Error', escapeHtml(String(err)), '[X]');
+    }
+  });
+  document.getElementById('modal-tomcat-contexts-body').addEventListener('click', async (e) => {
+    const tcPath = getCurrentTomcatPathForAction();
+    if (!tcPath) return;
+    const updBtn = e.target.closest ? e.target.closest('.btn-ctx-update') : null;
+    if (updBtn) {
+      openTomcatContextEditor(
+        'update',
+        updBtn.dataset.path || '',
+        updBtn.dataset.docbase || '',
+        updBtn.dataset.source || ''
+      );
+      return;
+    }
+    const remBtn = e.target.closest ? e.target.closest('.btn-ctx-remove') : null;
+    if (remBtn) {
+      const ctxPath = remBtn.dataset.path || '';
+      const source = remBtn.dataset.source || '';
+      if (!ctxPath || !source) return;
+      const ok = window.confirm(`Remove Tomcat context "${ctxPath}" (${source})?`);
+      if (!ok) return;
+      try {
+        const msg = await invoke('remove_tomcat_context', {
+          tomcatPath: tcPath,
+          contextPath: ctxPath,
+          source,
+        });
+        const tab = getActiveTab();
+        if (tab) appendTabLog(tab, msg);
+        await refreshTomcatModal(tcPath, false);
+      } catch (err) {
+        showAlert('Remove Context Error', escapeHtml(String(err)), '[X]');
+      }
+    }
   });
   document.getElementById('modal-btn-activate-tc-users').addEventListener('click', async () => {
     if (!lastTomcatInspection || !lastTomcatInspection.tomcat_path) return;
@@ -2534,12 +2570,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       const msg = await invoke('activate_tomcat_users', {
         tomcatPath: lastTomcatInspection.tomcat_path,
       });
+      const tab = getActiveTab();
+      if (tab) appendTabLog(tab, msg);
       await refreshTomcatModal(lastTomcatInspection.tomcat_path, false);
-      const noticeEl = document.getElementById('modal-tomcat-notice');
-      if (noticeEl) {
-        noticeEl.style.display = 'block';
-        noticeEl.textContent = msg;
-      }
     } catch (err) {
       showAlert('Activate Users/Roles Error', escapeHtml(String(err)), '[X]');
     }
@@ -2556,10 +2589,6 @@ window.addEventListener('DOMContentLoaded', async () => {
         }
       });
     }
-  });
-  document.getElementById('modal-btn-toggle-tc-pwd').addEventListener('click', () => {
-    tomcatPasswordVisible = !tomcatPasswordVisible;
-    if (lastTomcatInspection) renderTomcatModal(lastTomcatInspection);
   });
   document.getElementById('modal-btn-open-server-xml').addEventListener('click', async () => {
     const btn = document.getElementById('modal-btn-open-server-xml');
@@ -2620,6 +2649,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  setupEditorHighlights(getActiveTab);
   // Inline File Editor events & direct Save
   const codeEditor = document.getElementById('code-editor-textarea');
   if (codeEditor) {
@@ -2638,18 +2668,13 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  setupDiffModal();
+  setupConfigChecklist();
+  document.getElementById('btn-view-diff').addEventListener('click', () => { void openFileDiff(getActiveTab()); });
   document.getElementById('btn-save-active-file').addEventListener('click', () => {
     void saveActivePreviewFile();
   });
-  document.getElementById('btn-reload-active-file').addEventListener('click', () => {
-    void reloadActivePreviewFile();
-  });
 
-  document.getElementById('btn-toggle-theme').addEventListener('click', () => {
-    darkTheme = !darkTheme;
-    document.getElementById('code-viewer-container').classList.toggle('theme-dark', darkTheme);
-    document.getElementById('btn-toggle-theme').textContent = darkTheme ? 'Light' : 'Dark';
-  });
 
   document.getElementById('btn-open-active-file').addEventListener('click', async () => {
     const btn = document.getElementById('btn-open-active-file');
@@ -2658,64 +2683,77 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Java Modal
-  const closeJavaModal = () => {
-    document.getElementById('modal-java').style.display = 'none';
-  };
-  document.getElementById('footer-java-btn').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    await detectJavaForTab(tab);
-    renderJavaModal((tab && tab.javaInfo) || globalJavaInfo);
-    document.getElementById('modal-java').style.display = 'flex';
+  const openEnvironmentModal = setupEnvironmentModals({
+    showAlert, escapeHtml,
+    refreshEnvironment: async () => {
+      const tab = getActiveTab();
+      await Promise.all([detectJavaForTab(tab), detectAntForTab(tab)]);
+      if (tab?.projectPath) await inspectAntProjectForTab(tab);
+      renderFooterUI(tab);
+    },
   });
-  document.getElementById('btn-close-modal-java').addEventListener('click', closeJavaModal);
-  document.getElementById('modal-btn-close-java').addEventListener('click', closeJavaModal);
-  document.getElementById('modal-btn-redetect-java').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    await detectJavaForTab(tab);
-    renderJavaModal((tab && tab.javaInfo) || globalJavaInfo);
-  });
+  document.getElementById('footer-java-btn').addEventListener('click', () => { void openEnvironmentModal('java'); });
+  document.getElementById('footer-ant-field').addEventListener('click', () => { void openEnvironmentModal('ant'); });
 
+
+  document.getElementById('modal-btn-refresh-db').addEventListener('click', async (event) => {
+    const tab = getActiveTab();
+    if (!tab?.projectPath) return;
+    event.currentTarget.disabled = true;
+    try {
+      tab.dbInfo = await invoke('inspect_database_config', { projectPath: tab.projectPath });
+      renderDatabaseModal(tab.dbInfo, tab);
+    } catch (error) { showAlert('Database', escapeHtml(String(error)), '[X]'); }
+    finally { document.getElementById('modal-btn-refresh-db').disabled = false; }
+  });
   // Database Modal
   const closeDbModal = () => {
     document.getElementById('modal-db').style.display = 'none';
   };
   document.getElementById('footer-db-btn').addEventListener('click', async () => {
+    document.getElementById('modal-db').style.display = 'flex';
     const tab = getActiveTab();
-    dbPasswordVisible = false;
     if (tab && tab.projectPath) {
       tab.dbInfo = await invoke('inspect_database_config', { projectPath: tab.projectPath }).catch(() => tab.dbInfo);
     }
     renderDatabaseModal(tab ? tab.dbInfo : null, tab);
-    document.getElementById('modal-db').style.display = 'flex';
   });
   document.getElementById('btn-close-modal-db').addEventListener('click', closeDbModal);
   document.getElementById('modal-btn-close-db').addEventListener('click', closeDbModal);
-  document.getElementById('modal-btn-toggle-db-pwd').addEventListener('click', () => {
-    dbPasswordVisible = !dbPasswordVisible;
-    const tab = getActiveTab();
-    renderDatabaseModal(tab ? tab.dbInfo : null, tab);
-  });
   document.getElementById('modal-btn-open-db-prop').addEventListener('click', async () => {
     const tab = getActiveTab();
     if (tab && tab.dbInfo && tab.dbInfo.properties_file) {
       await invoke('open_file_in_text_editor', { path: tab.dbInfo.properties_file });
     }
   });
-  document.getElementById('modal-btn-test-db').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (!tab || !tab.projectPath) return;
-    const btn = document.getElementById('modal-btn-test-db');
-    btn.disabled = true;
-    btn.textContent = 'Testing...';
-    await autoTestDatabaseForTab(tab);
-    renderDatabaseModal(tab.dbInfo, tab);
-    btn.disabled = false;
-    btn.textContent = 'Test Connection';
+  document.getElementById('modal-btn-save-db').addEventListener('click', () => { void saveDatabaseModal(false); });
+  document.getElementById('modal-btn-test-db').addEventListener('click', () => { void saveDatabaseModal(true); });
+  document.querySelectorAll('#modal-db .db-quick-input').forEach(input => {
+    input.addEventListener('input', () => {
+      const result = document.getElementById('modal-db-test-result');
+      result.style.display = 'block';
+      result.textContent = 'Unsaved changes. Save & Test will save these values before connecting.';
+    });
+  });
+
+  // ESC closes any open modal
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const alertModal = document.getElementById('alert-modal');
+    if (alertModal && alertModal.style.display !== 'none') {
+      closeAlert();
+      return;
+    }
+    document.querySelectorAll('.win95-modal-backdrop').forEach((m) => {
+      if (m.style.display !== 'none') {
+        m.style.display = 'none';
+      }
+    });
   });
 
   // Load persisted history & tabs
   void detectJavaForTab(getActiveTab());
+  void detectAntForTab(getActiveTab());
   try {
     const settings = await invoke('get_settings');
     historyListCache = (settings && settings.history) || [];

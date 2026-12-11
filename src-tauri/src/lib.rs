@@ -2,7 +2,7 @@ mod modules;
 
 use modules::db_manager::{DatabaseConfigInfo, DatabaseTestResult};
 use modules::settings::{AppSettings, NormalizedProjectPath};
-use modules::ant_builder::{WebAntAutoConfigResult, WebAntBuildResult, WebAntScanResult};
+use modules::ant_builder::{AntEnvInfo, WebAntAutoConfigResult, WebAntBuildResult, WebAntScanResult};
 use modules::tomcat_manager::{PublicIpPreview, PublicIpResult, TomcatCmdStatus, TomcatInspection};
 use modules::web_config::{
     JavaEnvInfo, WebAutoConfigRequest, WebAutoConfigResult, WebProjectInspection,
@@ -162,6 +162,47 @@ async fn update_tomcat_context(
     })
     .await
     .map_err(|e| format!("Update Tomcat context task error: {}", e))?
+}
+
+#[tauri::command]
+async fn save_tomcat_context(
+    tomcat_path: String,
+    context_path: String,
+    doc_base: String,
+    old_context_path: Option<String>,
+    old_source: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::save_tomcat_context(
+            &tomcat_path,
+            &context_path,
+            &doc_base,
+            old_context_path.as_deref(),
+            old_source.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Save Tomcat context task error: {}", e))?
+}
+
+#[tauri::command]
+async fn remove_tomcat_context(
+    tomcat_path: String,
+    context_path: String,
+    source: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::tomcat_manager::remove_tomcat_context(&tomcat_path, &context_path, &source)
+    })
+    .await
+    .map_err(|e| format!("Remove Tomcat context task error: {}", e))?
+}
+
+#[tauri::command]
+async fn detect_ant_env() -> Result<AntEnvInfo, String> {
+    tauri::async_runtime::spawn_blocking(modules::ant_builder::detect_ant_env)
+        .await
+        .map_err(|e| format!("Detect Ant task error: {}", e))
 }
 
 #[tauri::command]
@@ -499,6 +540,7 @@ async fn save_web_defaults(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    modules::environment::apply_persisted_environment();
     tauri::Builder::default()
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -522,11 +564,22 @@ pub fn run() {
             inspect_database_config,
             test_database_connection,
             detect_java_env,
+            check_system_environment,
+            get_available_ants,
+            get_available_jdks,
+            test_ant,
+            test_java,
+            extract_ant,
+            set_ant_env_quick,
+            set_java_env_quick,
             inspect_tomcat_config,
             activate_tomcat_users,
             run_tomcat,
             stop_tomcat,
             update_tomcat_context,
+            save_tomcat_context,
+            remove_tomcat_context,
+            detect_ant_env,
             scan_web_ant_project,
             find_web_ant_target_properties,
             run_web_ant_auto_config,
@@ -556,4 +609,52 @@ pub fn run() {
                 modules::tomcat_manager::kill_managed_tomcat_sync();
             }
         });
+}
+
+#[tauri::command]
+async fn check_system_environment() -> Result<modules::environment::SystemEnvironmentInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::environment::check_system_environment())
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_available_ants() -> Result<modules::ant_manager::AntScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::ant_manager::scan_available_ants())
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_available_jdks() -> Result<modules::jdk_manager::JdkScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::jdk_manager::scan_available_jdks())
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_ant(executable_path: String) -> Result<modules::ant_manager::AntTestResult, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::ant_manager::test_ant_executable(&executable_path))
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_java(executable_path: String) -> Result<modules::jdk_manager::JavaTestResult, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::jdk_manager::test_java_executable(&executable_path))
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn extract_ant(zip_path: String) -> Result<modules::ant_manager::ExtractAntResult, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::ant_manager::extract_bundled_ant(&zip_path))
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_ant_env_quick(ant_path: String) -> Result<modules::environment::SystemEnvironmentInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::environment::set_ant_environment_quick(&ant_path))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_java_env_quick(java_path: String) -> Result<modules::environment::SystemEnvironmentInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::environment::set_java_environment_quick(&java_path))
+        .await.map_err(|e| e.to_string())?
 }

@@ -6,7 +6,7 @@ use crate::modules::encoding::{
 use crate::modules::settings::{canonicalize_project_display_path, format_display_windows_path};
 use crate::modules::web_config::{
     derive_eclipse_tomcat_runtime_name, detect_java_env, detect_local_tomcat,
-    find_properties_dir_file,
+    find_sso_client_properties_file,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -449,6 +449,42 @@ fn does_context_match_project(
     (false, false)
 }
 
+fn is_unnecessary_builtin_tomcat_context(
+    ctx_path: &str,
+    doc_base: Option<&str>,
+    tomcat_dir: &Path,
+    app_base: &str,
+    matches_project: bool,
+) -> bool {
+    if matches_project {
+        return false;
+    }
+    let norm_ctx = normalize_context_path(ctx_path).to_lowercase();
+    if matches!(
+        norm_ctx.as_str(),
+        "/docs" | "/examples" | "/manager" | "/host-manager"
+    ) {
+        return true;
+    }
+    if norm_ctx == "/" {
+        match doc_base {
+            None => return true,
+            Some(db) => {
+                let resolved = resolve_doc_base_path(db, tomcat_dir, app_base);
+                let tc_app_base = if Path::new(app_base).is_absolute() {
+                    normalize_fs_compare(app_base)
+                } else {
+                    normalize_fs_compare(&tomcat_dir.join(app_base).to_string_lossy())
+                };
+                if resolved == format!("{}/root", tc_app_base) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn empty_tomcat_inspection(
     path_selected: bool,
     tomcat_path: Option<String>,
@@ -541,6 +577,7 @@ pub fn inspect_tomcat_config(
     let mut host_name = "localhost".to_string();
     let mut app_base = "webapps".to_string();
     let mut connectors: Vec<TomcatConnectorInfo> = Vec::new();
+    let mut server_xml_contexts: Vec<(String, Option<String>, String)> = Vec::new();
     let mut raw_contexts: Vec<(String, Option<String>, String)> = Vec::new();
 
     // 1. Parse conf/server.xml
@@ -601,7 +638,7 @@ pub fn inspect_tomcat_config(
                     .unwrap_or_else(|| "/".to_string());
                 let doc_base =
                     extract_xml_attr(&ctx_tag, "docBase").filter(|s| !s.trim().is_empty());
-                raw_contexts.push((path, doc_base, "conf/server.xml".to_string()));
+                server_xml_contexts.push((path, doc_base, "conf/server.xml".to_string()));
             }
         }
         Some(format_display_windows_path(&server_xml_pb))
@@ -640,13 +677,21 @@ pub fn inspect_tomcat_config(
         .as_deref()
         .map(|u| format!("{}/host-manager/html", u.trim_end_matches('/')));
 
-    // 2. Parse conf/Catalina/<host>/*.xml
+    // 2. Parse conf/Catalina/<host>/*.xml (active host first, then server.xml, then localhost fallback)
+    let mut seen_ctx_paths: HashSet<String> = HashSet::new();
     let mut catalina_dirs = vec![tc_dir.join("conf").join("Catalina").join(&host_name)];
     if !host_name.eq_ignore_ascii_case("localhost") {
         catalina_dirs.push(tc_dir.join("conf").join("Catalina").join("localhost"));
     }
     let mut seen_ctx_files = HashSet::new();
-    for c_dir in catalina_dirs {
+    for (dir_idx, c_dir) in catalina_dirs.into_iter().enumerate() {
+        if dir_idx == 1 {
+            for (path, doc_base, source) in server_xml_contexts.drain(..) {
+                if seen_ctx_paths.insert(path.to_lowercase()) {
+                    raw_contexts.push((path, doc_base, source));
+                }
+            }
+        }
         if let Ok(rd) = fs::read_dir(&c_dir) {
             let mut xml_files: Vec<PathBuf> = rd
                 .filter_map(|e| e.ok())
@@ -681,6 +726,9 @@ pub fn inspect_tomcat_config(
                             extract_xml_attr(&ctx_tag, "docBase").filter(|s| !s.trim().is_empty());
                     }
                 }
+                if !seen_ctx_paths.insert(ctx_path.to_lowercase()) {
+                    continue;
+                }
                 let rel_source = format!(
                     "conf/Catalina/{}/{}",
                     c_dir
@@ -694,6 +742,11 @@ pub fn inspect_tomcat_config(
                 );
                 raw_contexts.push((ctx_path, doc_base, rel_source));
             }
+        }
+    }
+    for (path, doc_base, source) in server_xml_contexts.drain(..) {
+        if seen_ctx_paths.insert(path.to_lowercase()) {
+            raw_contexts.push((path, doc_base, source));
         }
     }
 
@@ -766,7 +819,7 @@ pub fn inspect_tomcat_config(
     let mut sso_portal_domain: Option<String> = None;
     let mut sso_portal_context_path: Option<String> = None;
     if let Some(bp) = proj_pb {
-        if let Some(sso_pb) = find_properties_dir_file(bp, "ssoclient.properties") {
+        if let Some(sso_pb) = find_sso_client_properties_file(bp) {
             sso_properties_found = true;
             let map = parse_properties_lowercased(&sso_pb);
             sso_portal_domain = map
@@ -785,19 +838,15 @@ pub fn inspect_tomcat_config(
         _ => None,
     };
 
-    // 5. Scan <appBase> (webapps) for additional deployed apps
+    // 5. Scan <appBase> (webapps) for additional deployed apps (directories before .war, deduplicated)
     let app_base_dir = if Path::new(&app_base).is_absolute() {
         PathBuf::from(&app_base)
     } else {
         tc_dir.join(&app_base)
     };
-    let existing_ctx_keys: HashSet<String> = raw_contexts
-        .iter()
-        .map(|(p, _, _)| p.to_lowercase())
-        .collect();
     if let Ok(rd) = fs::read_dir(&app_base_dir) {
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-        entries.sort();
+        entries.sort_by(|a, b| b.is_dir().cmp(&a.is_dir()).then_with(|| a.cmp(b)));
         for entry_pb in entries {
             let is_dir = entry_pb.is_dir();
             let is_war = entry_pb.is_file()
@@ -813,18 +862,7 @@ pub fn inspect_tomcat_config(
                 continue;
             };
             let ctx_path = context_path_from_xml_stem(stem);
-            if existing_ctx_keys.contains(&ctx_path.to_lowercase()) {
-                continue;
-            }
-            let is_default_tc_app = matches!(
-                stem.to_lowercase().as_str(),
-                "root" | "docs" | "examples" | "host-manager" | "manager"
-            );
-            let matches_name = proj_name_lower
-                .as_deref()
-                .map(|pn| stem.eq_ignore_ascii_case(pn))
-                .unwrap_or(false);
-            if is_default_tc_app && !matches_name {
+            if !seen_ctx_paths.insert(ctx_path.to_lowercase()) {
                 continue;
             }
             let doc_disp = format_display_windows_path(&entry_pb);
@@ -832,7 +870,7 @@ pub fn inspect_tomcat_config(
         }
     }
 
-    // 6. Match contexts against current project
+    // 6. Match contexts against current project and filter out unnecessary Tomcat default apps
     let sso_ctx_norm = sso_portal_context_path.as_deref();
     let mut contexts: Vec<TomcatContextEntry> = Vec::with_capacity(raw_contexts.len());
     let mut best_match_idx: Option<usize> = None;
@@ -848,6 +886,15 @@ pub fn inspect_tomcat_config(
             proj_name_lower.as_deref(),
             sso_ctx_norm,
         );
+        if project_path.is_some() && is_unnecessary_builtin_tomcat_context(
+            &path,
+            doc_base.as_deref(),
+            &tc_dir,
+            &app_base,
+            matched,
+        ) {
+            continue;
+        }
         let idx = contexts.len();
         if matched && (best_match_idx.is_none() || (by_docbase && !best_match_is_docbase)) {
             best_match_idx = Some(idx);
@@ -1194,7 +1241,7 @@ pub fn ensure_tomcat_context_for_project(
 pub fn ensure_tomcat_context_for_project_with_status(
     tomcat_path: &str,
     project_path: &str,
-    context_path: Option<&str>,
+    _context_path: Option<&str>,
 ) -> Result<(bool, String), String> {
     let tc_clean = tomcat_path.trim().trim_matches('"').replace('\\', "/");
     let tc_dir = PathBuf::from(tc_clean.trim_end_matches('/').replace('/', "\\"));
@@ -1211,21 +1258,13 @@ pub fn ensure_tomcat_context_for_project_with_status(
         ));
     }
 
-    let leaf_name = proj_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "webapp".to_string());
-
-    let raw_ctx = context_path
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&leaf_name);
-    let clean_ctx_name = raw_ctx.trim_matches('/');
-    let ctx_path = if clean_ctx_name.is_empty() {
-        format!("/{}", leaf_name)
-    } else {
-        format!("/{}", clean_ctx_name)
-    };
+    let sso_file = find_sso_client_properties_file(&proj_dir)
+        .ok_or_else(|| "ssoclient.properties is required to determine PortalContextPath".to_string())?;
+    let properties = parse_properties_lowercased(&sso_file);
+    let raw_ctx = properties.get("portalcontextpath").map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "PortalContextPath is missing in ssoclient.properties".to_string())?;
+    let ctx_path = normalize_context_path(raw_ctx);
     let xml_stem = ctx_path.trim_start_matches('/').replace('/', "#");
     let xml_filename = if xml_stem.is_empty() {
         "ROOT.xml".to_string()
@@ -1294,6 +1333,187 @@ pub fn ensure_tomcat_context_for_project_with_status(
             written_paths.join(", ")
         ),
     ))
+}
+
+fn xml_filename_from_context_path(ctx_path: &str) -> String {
+    let norm = normalize_context_path(ctx_path);
+    let stem = norm.trim_start_matches('/').replace('/', "#");
+    if stem.is_empty() {
+        "ROOT.xml".to_string()
+    } else {
+        format!("{}.xml", stem)
+    }
+}
+
+/// Add or update a Tomcat Context entry (`conf/Catalina/<host>/<ctx>.xml`).
+pub fn save_tomcat_context(
+    tomcat_path: &str,
+    context_path: &str,
+    doc_base: &str,
+    old_context_path: Option<&str>,
+    old_source: Option<&str>,
+) -> Result<String, String> {
+    let tc_clean = tomcat_path.trim().trim_matches('"').replace('\\', "/");
+    let tc_dir = PathBuf::from(tc_clean.trim_end_matches('/').replace('/', "\\"));
+    if !tc_dir.is_dir() {
+        return Err(format!("Tomcat directory does not exist: {}", tomcat_path));
+    }
+
+    let clean_doc_base = doc_base.trim().trim_matches('"').replace('\\', "/");
+    if clean_doc_base.is_empty() {
+        return Err("docBase cannot be empty.".to_string());
+    }
+
+    let norm_ctx = normalize_context_path(context_path);
+    let xml_filename = xml_filename_from_context_path(&norm_ctx);
+
+    let insp = inspect_tomcat_config(Some(&tc_clean), None);
+    let host_name = insp.host_name;
+
+    // If updating a Catalina XML whose path changed, remove the old XML file first
+    if let (Some(old_ctx), Some(old_src)) = (
+        old_context_path.map(str::trim).filter(|s| !s.is_empty()),
+        old_source.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        if normalize_context_path(old_ctx).to_lowercase() != norm_ctx.to_lowercase()
+            && old_src.starts_with("conf/Catalina/")
+        {
+            let old_file = tc_dir.join(old_src.replace('/', "\\"));
+            if old_file.is_file() {
+                let _ = fs::remove_file(&old_file);
+            }
+        }
+    }
+
+    let catalina_host_dir = tc_dir.join("conf").join("Catalina").join(&host_name);
+    fs::create_dir_all(&catalina_host_dir).map_err(|e| {
+        format!(
+            "Failed to create Tomcat context directory {}: {}",
+            catalina_host_dir.display(),
+            e
+        )
+    })?;
+    let ctx_file = catalina_host_dir.join(&xml_filename);
+    let xml_body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Context docBase=\"{}\" path=\"{}\" reloadable=\"true\" />\r\n",
+        clean_doc_base, norm_ctx
+    );
+    fs::write(&ctx_file, xml_body.as_bytes()).map_err(|e| {
+        format!(
+            "Failed to write Tomcat context file {}: {}",
+            ctx_file.display(),
+            e
+        )
+    })?;
+
+    Ok(format!(
+        "Saved Tomcat Context {} (docBase={})",
+        norm_ctx, clean_doc_base
+    ))
+}
+
+/// Remove a Tomcat Context entry from `conf/Catalina/...`, `conf/server.xml`, or `webapps/`.
+pub fn remove_tomcat_context(
+    tomcat_path: &str,
+    context_path: &str,
+    source: &str,
+) -> Result<String, String> {
+    let tc_clean = tomcat_path.trim().trim_matches('"').replace('\\', "/");
+    let tc_dir = PathBuf::from(tc_clean.trim_end_matches('/').replace('/', "\\"));
+    if !tc_dir.is_dir() {
+        return Err(format!("Tomcat directory does not exist: {}", tomcat_path));
+    }
+
+    let norm_ctx = normalize_context_path(context_path);
+    let src_trim = source.trim();
+
+    if src_trim.starts_with("conf/Catalina/") {
+        let target_pb = tc_dir.join(src_trim.replace('/', "\\"));
+        let cat_root = tc_dir.join("conf").join("Catalina");
+        if let (Ok(canon_cat), Ok(canon_tgt)) =
+            (fs::canonicalize(&cat_root), fs::canonicalize(&target_pb))
+        {
+            if canon_tgt.starts_with(&canon_cat) && canon_tgt.is_file() {
+                fs::remove_file(&canon_tgt)
+                    .map_err(|e| format!("Failed to remove '{}': {}", src_trim, e))?;
+                return Ok(format!("Removed context {} ({})", norm_ctx, src_trim));
+            }
+        }
+        return Err(format!("Context file not found: {}", src_trim));
+    }
+
+    if src_trim.eq_ignore_ascii_case("conf/server.xml") {
+        let sx_pb = tc_dir.join("conf").join("server.xml");
+        let bytes = fs::read(&sx_pb).map_err(|e| format!("Failed to read server.xml: {}", e))?;
+        let (raw, det_enc) = detect_and_decode_text(&bytes);
+        let target_enc = detect_xml_declared_encoding(&raw, det_enc);
+        let mut out = raw.clone();
+        let mut removed = false;
+        for tag in extract_xml_tags(&raw, "Context") {
+            let p = extract_xml_attr(&tag, "path")
+                .map(|v| normalize_context_path(&v))
+                .unwrap_or_else(|| "/".to_string());
+            if p.eq_ignore_ascii_case(&norm_ctx) {
+                if let Some(pos) = out.find(&tag) {
+                    let end = pos + tag.len();
+                    // Also remove optional </Context> closing tag if not self-closing
+                    let after = &out[end..];
+                    let full_end = if !tag.trim_end().ends_with("/>") {
+                        if let Some(close_rel) = after.to_lowercase().find("</context>") {
+                            end + close_rel + "</context>".len()
+                        } else {
+                            end
+                        }
+                    } else {
+                        end
+                    };
+                    out.replace_range(pos..full_end, "");
+                    removed = true;
+                }
+            }
+        }
+        if !removed {
+            return Err(format!("Context {} not found in conf/server.xml", norm_ctx));
+        }
+        let encoded = encode_text(&out, target_enc)
+            .or_else(|_| encode_text(&out, TextEncoding::Utf8))
+            .map_err(|e| format!("Failed to encode server.xml: {}", e))?;
+        fs::write(&sx_pb, encoded).map_err(|e| format!("Failed to write server.xml: {}", e))?;
+        return Ok(format!("Removed context {} from conf/server.xml", norm_ctx));
+    }
+
+    // Otherwise remove matching folder / .war from appBase (e.g. webapps)
+    let stem = if norm_ctx == "/" {
+        "ROOT".to_string()
+    } else {
+        norm_ctx.trim_start_matches('/').replace('/', "#")
+    };
+    let app_base_dir = if Path::new(src_trim).is_absolute() {
+        PathBuf::from(src_trim)
+    } else {
+        tc_dir.join(src_trim)
+    };
+    let mut removed_any = false;
+    let dir_cand = app_base_dir.join(&stem);
+    if dir_cand.is_dir() {
+        fs::remove_dir_all(&dir_cand)
+            .map_err(|e| format!("Failed to remove '{}': {}", dir_cand.display(), e))?;
+        removed_any = true;
+    }
+    let war_cand = app_base_dir.join(format!("{}.war", stem));
+    if war_cand.is_file() {
+        fs::remove_file(&war_cand)
+            .map_err(|e| format!("Failed to remove '{}': {}", war_cand.display(), e))?;
+        removed_any = true;
+    }
+    if removed_any {
+        Ok(format!("Removed context {} from {}", norm_ctx, src_trim))
+    } else {
+        Err(format!(
+            "Could not locate context {} in {}",
+            norm_ctx, src_trim
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2736,7 +2956,7 @@ pub fn preview_public_ip_for_port(
         .and_then(|p| {
             let bp = Path::new(&p);
             if bp.is_dir() {
-                find_properties_dir_file(bp, "ssoclient.properties")
+                find_sso_client_properties_file(bp)
                     .map(|f| format_display_windows_path(&f))
             } else {
                 None
@@ -2874,7 +3094,7 @@ pub(crate) fn apply_public_ip_with_value(
         let proj_disp = canonicalize_project_display_path(proj_raw);
         let base_proj = Path::new(&proj_disp);
         if base_proj.is_dir() {
-            if let Some(sso_pb) = find_properties_dir_file(base_proj, "ssoclient.properties") {
+            if let Some(sso_pb) = find_sso_client_properties_file(base_proj) {
                 let bytes = fs::read(&sso_pb)
                     .map_err(|e| format!("Failed to read ssoclient.properties: {}", e))?;
                 let (content, orig_enc) = detect_and_decode_text(&bytes);

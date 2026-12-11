@@ -14,6 +14,15 @@ use tauri::{AppHandle, Emitter};
 use std::os::windows::process::CommandExt;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AntEnvInfo {
+    pub available: bool,
+    pub version: Option<String>,
+    pub short_label: String,
+    pub ant_home: Option<String>,
+    pub ant_exe: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebAntScanResult {
     pub project_path: String,
     pub is_valid_directory: bool,
@@ -230,25 +239,115 @@ pub fn find_properties_for_target(build_dir: &Path, target: &str) -> Option<Path
     None
 }
 
-fn detect_system_ant_version() -> (bool, Option<String>) {
+fn extract_short_ant_label(raw_version: Option<&str>) -> String {
+    if let Some(raw) = raw_version {
+        let lower = raw.to_lowercase();
+        if let Some(idx) = lower.find("version ") {
+            let after = &raw[idx + "version ".len()..];
+            let ver = after.split_whitespace().next().unwrap_or("").trim();
+            if !ver.is_empty() {
+                return format!("Ant {}", ver);
+            }
+        }
+        return raw.to_string();
+    }
+    "Available".to_string()
+}
+
+fn run_ant_version_cmd(cmd_target: &str) -> Option<String> {
     #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
     let mut cmd = Command::new("cmd.exe");
-    cmd.args(["/c", "ant -version"]);
+    cmd.args(["/c", cmd_target, "-version"]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    match cmd.output() {
-        Ok(out) if out.status.success() => {
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
             let (decoded, _) = detect_and_decode_text(&out.stdout);
-            let ver = decoded
+            return decoded
                 .lines()
                 .find(|l| !l.trim().is_empty())
                 .map(|l| l.trim().to_string());
-            (true, ver)
         }
-        _ => (false, None),
+    }
+    None
+}
+
+fn detect_system_ant_version() -> (bool, Option<String>) {
+    if let Some(ver) = run_ant_version_cmd("ant") {
+        return (true, Some(ver));
+    }
+    if let Ok(ant_home) = std::env::var("ANT_HOME") {
+        let trimmed = ant_home.trim().trim_matches('"');
+        if !trimmed.is_empty() {
+            let ant_bat = Path::new(trimmed).join("bin").join("ant.bat");
+            if ant_bat.is_file() {
+                if let Some(ver) = run_ant_version_cmd(&ant_bat.to_string_lossy()) {
+                    return (true, Some(ver));
+                }
+            }
+        }
+    }
+    (false, None)
+}
+
+/// Detect local Apache Ant availability and version for the footer status bar.
+pub fn detect_ant_env() -> AntEnvInfo {
+    let ant_home = std::env::var("ANT_HOME")
+        .ok()
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty());
+    let mut ant_exe = {
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let mut cmd = Command::new("where");
+            cmd.arg("ant");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.output().ok().and_then(|out| {
+                if !out.status.success() {
+                    return None;
+                }
+                let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                lines
+                    .iter()
+                    .find(|l| l.to_lowercase().ends_with(".bat") || l.to_lowercase().ends_with(".cmd"))
+                    .cloned()
+                    .or_else(|| lines.into_iter().next())
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
+    if ant_exe.is_none() {
+        if let Some(ref ah) = ant_home {
+            let bat = Path::new(ah).join("bin").join("ant.bat");
+            if bat.is_file() {
+                ant_exe = Some(bat.to_string_lossy().to_string());
+            }
+        }
+    }
+    let (available, version) = detect_system_ant_version();
+    let short_label = if available {
+        extract_short_ant_label(version.as_deref())
+    } else {
+        "Not found".to_string()
+    };
+    AntEnvInfo {
+        available,
+        version,
+        short_label,
+        ant_home,
+        ant_exe,
     }
 }
 

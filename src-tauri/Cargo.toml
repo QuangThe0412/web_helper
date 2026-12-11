@@ -21,3 +21,5 @@ tauri = { version = "2.9.5", features = [] }
 tauri-plugin-log = "2"
 rfd = "0.15"
 walkdir = "2.5"
+
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

@@ -11,6 +11,8 @@ pub struct NormalizedProjectPath {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub java_home: Option<String>,
+    pub ant_home: Option<String>,
     pub last_project: Option<String>,
     pub history: Vec<String>,
     pub open_tabs: Vec<String>,
@@ -27,6 +29,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            java_home: None,
+            ant_home: None,
             last_project: None,
             history: Vec::new(),
             open_tabs: Vec::new(),
@@ -265,8 +269,8 @@ pub fn save_web_defaults(
     if let Some(v) = clean_optional_setting(db_user) {
         settings.default_db_user = v;
     }
-    if let Some(v) = clean_optional_setting(db_password) {
-        settings.default_db_password = v;
+    if let Some(v) = db_password {
+        settings.default_db_password = v.to_string();
     }
     if let Some(v) = clean_optional_setting(portal_domain) {
         settings.default_portal_domain = v.trim_end_matches('/').to_string();
@@ -279,4 +283,15 @@ pub fn save_web_defaults(
     }
     save_settings(&settings)?;
     Ok(settings)
+}
+
+pub fn save_java_home_setting(path: &str) -> Result<(), String> {
+    let mut settings = load_settings();
+    settings.java_home = Some(path.to_string());
+    save_settings(&settings)
+}
+pub fn save_ant_home_setting(path: &str) -> Result<(), String> {
+    let mut settings = load_settings();
+    settings.ant_home = Some(path.to_string());
+    save_settings(&settings)
 }

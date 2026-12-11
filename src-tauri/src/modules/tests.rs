@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use crate::modules::ant_builder::detect_ant_env;
     use crate::modules::db_manager::{inspect_database_config_web, parse_properties_lowercased};
     use crate::modules::editor::{
         extract_exe_from_shell_command, resolve_preferred_text_editor_from_candidates,
@@ -10,8 +11,9 @@ mod tests {
         parse_portproxy_output, parse_tomcat_shutdown_config, preview_public_ip,
     };
     use crate::modules::web_config::{
-        derive_eclipse_tomcat_runtime_name, detect_java_env, extract_web_xml_property_dir,
-        inspect_web_project, run_web_auto_config, WebAutoConfigRequest,
+        derive_eclipse_tomcat_runtime_name, detect_git_branch, detect_java_env,
+        extract_web_xml_property_dir, inspect_web_project, run_web_auto_config,
+        WebAutoConfigRequest,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -176,6 +178,7 @@ mod tests {
             property_dir: None,
             propertie_location_dir: None,
             sync_web_lib_jars: Some(true),
+            target_key: None,
         })
         .unwrap();
 
@@ -192,7 +195,7 @@ mod tests {
 
         // Verify ssoclient.properties
         let sso_map = parse_properties_lowercased(&props_dir.join("ssoclient.properties"));
-        assert_eq!(sso_map.get("portalcontextpath").map(String::as_str), Some("/mdw_corepkgshiire-web"));
+        assert_eq!(sso_map.get("portalcontextpath").map(String::as_str), Some("/old-context"));
         assert_eq!(sso_map.get("portaldomain").map(String::as_str), Some("http://localhost:8080"));
 
         // Verify stcliblog4j.properties uses forward slash local /log/ paths
@@ -238,6 +241,7 @@ mod tests {
             property_dir: None,
             propertie_location_dir: None,
             sync_web_lib_jars: Some(true),
+            target_key: None,
         })
         .unwrap();
         assert!(res2.updated_files.is_empty(), "Second run should have 0 updates: {:?}", res2.updated_files);
@@ -660,5 +664,89 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_git_branch_ssoclien_csv_and_tomcat_context_dedup() {
+        let ws = unique_temp_dir("wh_extra");
+        let git_dir = ws.join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/feature/ui-polish\n").unwrap();
+
+        let proj = ws.join("sample-sso-web");
+        let props = proj.join("WebContent").join("WEB-INF").join("properties");
+        fs::create_dir_all(&props).unwrap();
+
+        // Test comma-separated ssoclien.properties (fallback spelling)
+        let sso_file = props.join("ssoclien.properties");
+        fs::write(
+            &sso_file,
+            "PortalContextPath,/old-ctx\r\nPortalDomain,http://10.0.0.5:9090\r\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            detect_git_branch(&proj).as_deref(),
+            Some("feature/ui-polish")
+        );
+
+        let insp = inspect_web_project(&proj.to_string_lossy());
+        assert_eq!(insp.git_branch.as_deref(), Some("feature/ui-polish"));
+        assert!(insp.ssoclient_properties.found);
+        assert!(insp.ssoclient_properties.needs_fix);
+
+        let res = run_web_auto_config(WebAutoConfigRequest {
+            project_path: proj.to_string_lossy().to_string(),
+            portal_context_path: Some("/sample-sso-web".to_string()),
+            portal_domain: Some("http://localhost:8080".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(res
+            .updated_files
+            .contains(&"ssoclient.properties".to_string()));
+        let updated_sso = fs::read_to_string(&sso_file).unwrap();
+        assert!(updated_sso.contains("PortalContextPath,/old-ctx"));
+        assert!(updated_sso.contains("PortalDomain,http://localhost:8080"));
+        assert!(!updated_sso.contains("PortalContextPath,/sample-sso-web"));
+
+        // Tomcat contexts: duplicates across Catalina/<host>, Catalina/localhost, webapps dir+.war, and built-in apps
+        let tc = ws.join("apache-tomcat-11.0.23");
+        let cat_ip = tc.join("conf").join("Catalina").join("192.168.1.10");
+        let cat_lh = tc.join("conf").join("Catalina").join("localhost");
+        let webapps = tc.join("webapps");
+        fs::create_dir_all(&cat_ip).unwrap();
+        fs::create_dir_all(&cat_lh).unwrap();
+        fs::create_dir_all(tc.join("bin")).unwrap();
+        for d in ["ROOT", "docs", "examples", "manager", "host-manager", "sample-sso-web"] {
+            fs::create_dir_all(webapps.join(d)).unwrap();
+        }
+        fs::write(webapps.join("sample-sso-web.war"), b"war").unwrap();
+        fs::write(
+            tc.join("conf").join("server.xml"),
+            "<Server port=\"8005\"><Service name=\"Catalina\"><Connector port=\"8080\" protocol=\"HTTP/1.1\"/><Engine name=\"Catalina\" defaultHost=\"192.168.1.10\"><Host name=\"192.168.1.10\" appBase=\"webapps\"/></Engine></Service></Server>",
+        )
+        .unwrap();
+        let ctx_xml = format!(
+            "<Context docBase=\"{}\" path=\"/sample-sso-web\" reloadable=\"true\"/>\n",
+            proj.join("WebContent").to_string_lossy()
+        );
+        fs::write(cat_ip.join("sample-sso-web.xml"), &ctx_xml).unwrap();
+        fs::write(cat_lh.join("sample-sso-web.xml"), &ctx_xml).unwrap();
+        fs::write(cat_lh.join("manager.xml"), "<Context docBase=\"webapps/manager\"/>\n").unwrap();
+
+        let tc_insp =
+            inspect_tomcat_config(Some(&tc.to_string_lossy()), Some(&proj.to_string_lossy()));
+        assert_eq!(tc_insp.contexts.len(), 1, "Expected 1 deduplicated context, got: {:?}", tc_insp.contexts);
+        assert_eq!(tc_insp.contexts[0].path, "/sample-sso-web");
+        assert_eq!(
+            tc_insp.contexts[0].source,
+            "conf/Catalina/192.168.1.10/sample-sso-web.xml"
+        );
+
+        let ant_env = detect_ant_env();
+        assert!(!ant_env.short_label.is_empty());
+
+        let _ = fs::remove_dir_all(&ws);
     }
 }

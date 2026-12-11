@@ -45,6 +45,8 @@ pub struct WebProjectInspection {
     pub is_valid_directory: bool,
     pub project_path: String,
     pub project_name: String,
+    pub git_branch: Option<String>,
+    pub portal_files: Vec<WebConfigFileStatus>,
     pub expected_properties_dir: String,
     pub expected_log_dir: String,
     pub expected_web_lib_rel: String,
@@ -90,6 +92,7 @@ pub struct WebAutoConfigRequest {
     pub property_dir: Option<String>,
     pub propertie_location_dir: Option<String>,
     pub sync_web_lib_jars: Option<bool>,
+    pub target_key: Option<String>,
 }
 
 impl Default for WebAutoConfigRequest {
@@ -108,6 +111,7 @@ impl Default for WebAutoConfigRequest {
             property_dir: None,
             propertie_location_dir: None,
             sync_web_lib_jars: None,
+            target_key: None,
         }
     }
 }
@@ -243,6 +247,12 @@ pub(crate) fn find_properties_dir_file(base_proj: &Path, filename: &str) -> Opti
             .join("WEB-INF")
             .join("properties")
             .join(filename),
+        web_dir.join("WEB-INF").join("classes").join(filename),
+        base_proj
+            .join("src")
+            .join("main")
+            .join("resources")
+            .join(filename),
         base_proj.join("properties").join(filename),
         base_proj.join(filename),
     ] {
@@ -251,6 +261,87 @@ pub(crate) fn find_properties_dir_file(base_proj: &Path, filename: &str) -> Opti
         }
     }
     find_web_config_file(base_proj, filename)
+}
+
+pub(crate) fn find_sso_client_properties_file(base_proj: &Path) -> Option<PathBuf> {
+    find_properties_dir_file(base_proj, "ssoclient.properties")
+        .or_else(|| find_properties_dir_file(base_proj, "ssoclien.properties"))
+}
+
+fn resolve_git_head_file(git_entry: &Path) -> Option<PathBuf> {
+    if git_entry.is_dir() {
+        let head = git_entry.join("HEAD");
+        if head.is_file() {
+            return Some(head);
+        }
+        return None;
+    }
+    if git_entry.is_file() {
+        let content = fs::read_to_string(git_entry).ok()?;
+        let line = content.lines().next()?.trim();
+        if let Some(rel) = line.strip_prefix("gitdir:") {
+            let gd = rel.trim();
+            let gd_path = Path::new(gd);
+            let resolved = if gd_path.is_absolute() {
+                gd_path.to_path_buf()
+            } else {
+                git_entry.parent()?.join(gd_path)
+            };
+            let head = resolved.join("HEAD");
+            if head.is_file() {
+                return Some(head);
+            }
+        }
+    }
+    None
+}
+
+/// Detect current Git branch name (read-only) by walking up `.git/HEAD` or falling back to `git`.
+pub fn detect_git_branch(base_proj: &Path) -> Option<String> {
+    if !base_proj.is_dir() {
+        return None;
+    }
+    let mut cur = Some(base_proj);
+    for _ in 0..8 {
+        let Some(dir) = cur else {
+            break;
+        };
+        let git_entry = dir.join(".git");
+        if let Some(head_pb) = resolve_git_head_file(&git_entry) {
+            if let Ok(raw) = fs::read_to_string(&head_pb) {
+                let trimmed = raw.trim();
+                if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+                    let b = branch.trim();
+                    if !b.is_empty() {
+                        return Some(b.to_string());
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix("ref:") {
+                    let r = rest.trim().rsplit('/').next().unwrap_or("").trim();
+                    if !r.is_empty() {
+                        return Some(r.to_string());
+                    }
+                } else if !trimmed.is_empty() {
+                    let short: String = trimmed.chars().take(7).collect();
+                    return Some(format!("detached@{}", short));
+                }
+            }
+        }
+        cur = dir.parent();
+    }
+
+    let mut cmd = Command::new("git");
+    cmd.args(["-C", &base_proj.to_string_lossy(), "rev-parse", "--abbrev-ref", "HEAD"]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !branch.is_empty() {
+                return Some(branch);
+            }
+        }
+    }
+    None
 }
 
 fn find_web_xml_file(base_proj: &Path) -> Option<PathBuf> {
@@ -609,7 +700,7 @@ fn check_database_properties_needs_fix(
         .or_else(|| map.get("password"))
         .or_else(|| map.get("db.password"))
     {
-        if p != expected_password.trim() {
+        if p != expected_password {
             mismatches.push("password differs".to_string());
         }
     }
@@ -623,17 +714,13 @@ fn check_database_properties_needs_fix(
 
 fn check_ssoclient_needs_fix(
     sso_file: &Path,
-    expected_ctx: &str,
+    _expected_ctx: &str,
     expected_domain: &str,
 ) -> (bool, Option<String>, Option<String>, String) {
     let map = parse_properties_lowercased(sso_file);
     let cur_ctx = map.get("portalcontextpath").cloned();
     let cur_dom = map.get("portaldomain").cloned();
 
-    let ctx_ok = cur_ctx
-        .as_deref()
-        .map(|v| v.trim() == expected_ctx.trim())
-        .unwrap_or(false);
     let dom_ok = cur_dom
         .as_deref()
         .map(|v| {
@@ -641,7 +728,7 @@ fn check_ssoclient_needs_fix(
         })
         .unwrap_or(false);
 
-    let needs_fix = !ctx_ok || !dom_ok;
+    let needs_fix = !dom_ok;
     let detail = if needs_fix {
         format!(
             "ctx={}, domain={}",
@@ -649,7 +736,7 @@ fn check_ssoclient_needs_fix(
             cur_dom.as_deref().unwrap_or("(missing)")
         )
     } else {
-        format!("{} ({})", expected_domain, expected_ctx)
+        format!("PortalDomain OK: {}", expected_domain)
     };
     (needs_fix, cur_ctx, cur_dom, detail)
 }
@@ -1090,7 +1177,7 @@ fn find_stclib_app_log_file(
     (None, configured_path.unwrap_or(local_log))
 }
 
-/// Inspect a Web Dev project and check all 6 target configuration files.
+/// Inspect a Web Dev project and check the project configuration files.
 pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let settings = load_settings();
     let clean_raw = project_path.trim().trim_matches('"').replace('/', "\\");
@@ -1155,6 +1242,8 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
             is_valid_directory: false,
             project_path: display_proj,
             project_name,
+            git_branch: None,
+            portal_files: Vec::new(),
             expected_properties_dir,
             expected_log_dir,
             expected_web_lib_rel: web_lib_rel,
@@ -1215,26 +1304,16 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         },
     };
 
-    // 2. ssoclient.properties
-    let sso_pb = find_properties_dir_file(base_proj, "ssoclient.properties");
+    // 2. ssoclient.properties (also supports ssoclien.properties fallback)
+    let sso_pb = find_sso_client_properties_file(base_proj);
     let mut current_portal_context_path = None;
     let mut current_portal_domain = None;
     let ssoclient_properties = match sso_pb {
         Some(ref p) => {
-            let (mut needs_fix, cur_ctx, cur_dom, mut detail) =
+            let (needs_fix, cur_ctx, cur_dom, detail) =
                 check_ssoclient_needs_fix(p, &default_portal_context_path, &default_portal_domain);
             current_portal_context_path = cur_ctx;
             current_portal_domain = cur_dom;
-            if let Some(ref tc_path) = detected_tomcat_path {
-                let tc_insp = crate::modules::tomcat_manager::inspect_tomcat_config(
-                    Some(tc_path),
-                    Some(&display_proj),
-                );
-                if tc_insp.valid_tomcat_dir && tc_insp.sso_mapping_status == "MISMATCH" {
-                    needs_fix = true;
-                    detail = format!("{} | Tomcat SSO rule: {}", detail, tc_insp.sso_mapping_detail);
-                }
-            }
             WebConfigFileStatus {
                 found: true,
                 path: Some(format_display_windows_path(p)),
@@ -1438,10 +1517,15 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         },
     };
 
+    let git_branch = detect_git_branch(base_proj);
+    let portal_files = inspect_portal_files(base_proj, &default_portal_domain);
+
     WebProjectInspection {
         is_valid_directory: true,
         project_path: display_proj,
         project_name,
+        git_branch,
+        portal_files,
         expected_properties_dir: actual_props_dir_slash,
         expected_log_dir,
         expected_web_lib_rel: web_lib_rel,
@@ -1545,7 +1629,7 @@ fn update_database_properties_file(
             } else if is_db_user_key(&key_lower) {
                 Some(escape_properties_value(db_user.trim()))
             } else if is_db_password_key(&key_lower) {
-                Some(escape_properties_value(db_password.trim()))
+                Some(escape_properties_value(db_password))
             } else {
                 None
             };
@@ -1574,7 +1658,7 @@ fn update_database_properties_file(
 
 fn update_ssoclient_properties_file(
     sso_file: &Path,
-    portal_context_path: &str,
+    _portal_context_path: &str,
     portal_domain: &str,
 ) -> Result<bool, String> {
     let bytes = fs::read(sso_file)
@@ -1587,15 +1671,10 @@ fn update_ssoclient_properties_file(
     };
     let trailing_newline = content.ends_with('\n');
 
-    let mut clean_ctx = portal_context_path.trim().to_string();
-    if !clean_ctx.starts_with('/') {
-        clean_ctx = format!("/{}", clean_ctx);
-    }
     let clean_domain = portal_domain.trim().trim_end_matches('/').to_string();
 
     let mut out_lines = Vec::new();
     let mut changed = false;
-    let mut saw_ctx = false;
     let mut saw_dom = false;
 
     for raw_line in content.lines() {
@@ -1604,30 +1683,29 @@ fn update_ssoclient_properties_file(
             out_lines.push(raw_line.to_string());
             continue;
         }
-        if let Some(eq_idx) = raw_line.find('=') {
-            let key_raw = &raw_line[..eq_idx];
+        let split_res = split_property_key_value(raw_line).or_else(|| {
+            raw_line
+                .find(':')
+                .map(|idx| (&raw_line[..idx], ':', &raw_line[idx + 1..]))
+        });
+        if let Some((key_raw, sep, val_part)) = split_res {
             let key_lower = key_raw.trim().to_lowercase();
-            let val_raw = raw_line[eq_idx + 1..].trim();
-            if key_lower == "portalcontextpath" {
-                saw_ctx = true;
-                if val_raw != clean_ctx {
-                    changed = true;
-                    out_lines.push(format!(
-                        "{}={}",
-                        key_raw,
-                        escape_properties_value(&clean_ctx)
-                    ));
-                    continue;
-                }
-            } else if key_lower == "portaldomain" {
+            let val_raw = val_part.trim();
+            let val_decoded = if sep == ',' {
+                val_raw.replace("\\\\", "\\")
+            } else {
+                unescape_java_property_value(val_raw)
+            };
+            if key_lower == "portaldomain" {
                 saw_dom = true;
-                if val_raw != clean_domain {
+                if val_decoded.trim() != clean_domain || val_raw != clean_domain {
                     changed = true;
-                    out_lines.push(format!(
-                        "{}={}",
-                        key_raw,
+                    let new_v = if sep == ',' {
+                        clean_domain.clone()
+                    } else {
                         escape_properties_value(&clean_domain)
-                    ));
+                    };
+                    out_lines.push(format!("{}{}{}", key_raw, sep, new_v));
                     continue;
                 }
             }
@@ -1635,13 +1713,6 @@ fn update_ssoclient_properties_file(
         out_lines.push(raw_line.to_string());
     }
 
-    if !saw_ctx {
-        changed = true;
-        out_lines.push(format!(
-            "PortalContextPath={}",
-            escape_properties_value(&clean_ctx)
-        ));
-    }
     if !saw_dom {
         changed = true;
         out_lines.push(format!(
@@ -1961,6 +2032,11 @@ fn update_classpath_file(
         }
     }
 
+    if base_proj.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains("portal")
+        && !content.contains("org.eclipse.jst.j2ee.internal.module.container") {
+        additions.push("\t<classpathentry kind=\"con\" path=\"org.eclipse.jst.j2ee.internal.module.container\"/>".to_string());
+        changed = true;
+    }
     if !additions.is_empty() {
         if let Some(close_idx) = out_lines
             .iter()
@@ -1985,7 +2061,7 @@ fn update_classpath_file(
     Ok((changed, added_jars_count))
 }
 
-/// Apply all 6 Web Dev Auto Config transformations cleanly while saving user defaults.
+/// Apply selected or all Web Dev Auto Config transformations cleanly while saving user defaults.
 pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigResult, String> {
     let before = inspect_web_project(&req.project_path);
     if !before.is_valid_directory {
@@ -2019,17 +2095,9 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
     let db_password = req
         .db_password
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
         .unwrap_or(&before.default_db_password)
         .to_string();
-    let portal_context_path = req
-        .portal_context_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&before.default_portal_context_path)
-        .to_string();
+    let portal_context_path = before.current_portal_context_path.as_deref().unwrap_or("").trim().to_string();
     let portal_domain = req
         .portal_domain
         .as_deref()
@@ -2073,17 +2141,68 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| property_dir.clone());
-    let sync_web_lib_jars = req.sync_web_lib_jars.unwrap_or(false);
+    let sync_web_lib_jars = req.sync_web_lib_jars.unwrap_or(false) || before.project_name.to_lowercase().contains("portal");
+    let target_key = req
+        .target_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(t) = target_key {
+        let valid = matches!(
+            t,
+            "database_properties"
+                | "ssoclient_properties"
+                | "stcliblog4j_properties"
+                | "web_xml"
+                | "propertie_location"
+                | "classpath_file"
+        );
+        let portal_target = t.strip_prefix("portal_").and_then(|index| index.parse::<usize>().ok());
+        let valid_portal = portal_target.map(|index| index < before.portal_files.len()).unwrap_or(false);
+        if !valid && !valid_portal {
+            return Err(format!("Unsupported Auto Config target: {}", t));
+        }
+    }
+    let should_run = |key: &str| target_key.map(|t| t == key).unwrap_or(true);
 
     #[cfg(not(test))]
     let _ = crate::modules::settings::save_web_defaults(
-        Some(&db_host),
-        Some(&db_name),
-        Some(&db_user),
-        Some(&db_password),
-        Some(&portal_domain),
-        tomcat_root.as_deref(),
-        Some(&tomcat_runtime),
+        if should_run("database_properties") {
+            Some(&db_host)
+        } else {
+            None
+        },
+        if should_run("database_properties") {
+            Some(&db_name)
+        } else {
+            None
+        },
+        if should_run("database_properties") {
+            Some(&db_user)
+        } else {
+            None
+        },
+        if should_run("database_properties") {
+            Some(&db_password)
+        } else {
+            None
+        },
+        if should_run("ssoclient_properties") {
+            Some(&portal_domain)
+        } else {
+            None
+        },
+        if should_run("classpath_file") {
+            tomcat_root.as_deref()
+        } else {
+            None
+        },
+        if should_run("classpath_file") {
+            Some(&tomcat_runtime)
+        } else {
+            None
+        },
     );
 
     let base_proj = Path::new(&before.project_path);
@@ -2093,7 +2212,7 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
     let mut changes = Vec::new();
 
     // Ensure local log/ directory exists when log4j is present
-    if before.stcliblog4j_properties.found {
+    if should_run("stcliblog4j_properties") && before.stcliblog4j_properties.found {
         let log_dir_pb = PathBuf::from(log_dir_target.replace('/', "\\"));
         if !log_dir_pb.exists() {
             let _ = fs::create_dir_all(&log_dir_pb);
@@ -2101,143 +2220,178 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
     }
 
     // 1. database.properties
-    if let Some(ref p) = before.database_properties.path {
-        if update_database_properties_file(
-            Path::new(p),
-            &db_host,
-            &db_name,
-            &db_user,
-            &db_password,
-        )? {
-            updated_files.push("database.properties".to_string());
-            changes.push(format!(
-                "database.properties -> {} / {} ({})",
-                db_host, db_name, db_user
-            ));
+    if should_run("database_properties") {
+        if let Some(ref p) = before.database_properties.path {
+            if update_database_properties_file(
+                Path::new(p),
+                &db_host,
+                &db_name,
+                &db_user,
+                &db_password,
+            )? {
+                updated_files.push("database.properties".to_string());
+                changes.push(format!(
+                    "database.properties -> {} / {} ({})",
+                    db_host, db_name, db_user
+                ));
+            }
+        } else {
+            skipped_files.push("database.properties".to_string());
         }
-    } else {
-        skipped_files.push("database.properties".to_string());
     }
 
     // 2. ssoclient.properties
-    if let Some(ref p) = before.ssoclient_properties.path {
-        if update_ssoclient_properties_file(Path::new(p), &portal_context_path, &portal_domain)? {
-            updated_files.push("ssoclient.properties".to_string());
-            changes.push(format!(
-                "ssoclient.properties -> {}{}",
-                portal_domain.trim_end_matches('/'),
-                portal_context_path
-            ));
+    if should_run("ssoclient_properties") {
+        if let Some(ref p) = before.ssoclient_properties.path {
+            if update_ssoclient_properties_file(Path::new(p), &portal_context_path, &portal_domain)? {
+                updated_files.push("ssoclient.properties".to_string());
+                changes.push(format!(
+                    "ssoclient.properties -> PortalDomain={}",
+                    portal_domain.trim_end_matches('/')
+                ));
+            }
+        } else {
+            skipped_files.push("ssoclient.properties".to_string());
         }
-    } else {
-        skipped_files.push("ssoclient.properties".to_string());
     }
 
     // 3. stcliblog4j.properties
-    if let Some(ref p) = before.stcliblog4j_properties.path {
-        let (changed, logs) = update_stcliblog4j_properties_file(Path::new(p), &log_dir_target)?;
-        if changed {
-            updated_files.push("stcliblog4j.properties".to_string());
-            changes.push(format!(
-                "stcliblog4j.properties -> {}/ ({})",
-                log_dir_target,
-                logs.join(", ")
-            ));
+    if should_run("stcliblog4j_properties") {
+        if let Some(ref p) = before.stcliblog4j_properties.path {
+            let (changed, logs) =
+                update_stcliblog4j_properties_file(Path::new(p), &log_dir_target)?;
+            if changed {
+                updated_files.push("stcliblog4j.properties".to_string());
+                changes.push(format!(
+                    "stcliblog4j.properties -> {}/ ({})",
+                    log_dir_target,
+                    logs.join(", ")
+                ));
+            }
+        } else {
+            skipped_files.push("stcliblog4j.properties".to_string());
         }
-    } else {
-        skipped_files.push("stcliblog4j.properties".to_string());
     }
 
     // 4. web.xml
-    if let Some(ref p) = before.web_xml.path {
-        if update_web_xml_property_dir(Path::new(p), &property_dir)? {
-            updated_files.push("web.xml".to_string());
-            changes.push(format!(
-                "web.xml property-dir -> {}",
-                normalize_slash_trim(&property_dir)
-            ));
+    if should_run("web_xml") {
+        if let Some(ref p) = before.web_xml.path {
+            if update_web_xml_property_dir(Path::new(p), &property_dir)? {
+                updated_files.push("web.xml".to_string());
+                changes.push(format!(
+                    "web.xml property-dir -> {}",
+                    normalize_slash_trim(&property_dir)
+                ));
+            }
+        } else {
+            skipped_files.push("web.xml".to_string());
         }
-    } else {
-        skipped_files.push("web.xml".to_string());
     }
 
     // 5. propertie.location
-    if let Some(ref p) = before.propertie_location.path {
-        if update_propertie_location_file(Path::new(p), &propertie_location_dir)? {
-            updated_files.push("propertie.location".to_string());
-            changes.push(format!(
-                "propertie.location -> {}",
-                propertie_location_dir.replace('/', "\\")
-            ));
+    if should_run("propertie_location") {
+        if let Some(ref p) = before.propertie_location.path {
+            if update_propertie_location_file(Path::new(p), &propertie_location_dir)? {
+                updated_files.push("propertie.location".to_string());
+                changes.push(format!(
+                    "propertie.location -> {}",
+                    propertie_location_dir.replace('/', "\\")
+                ));
+            }
+        } else {
+            skipped_files.push("propertie.location".to_string());
         }
-    } else {
-        skipped_files.push("propertie.location".to_string());
     }
 
     // 6. .classpath
-    if let Some(ref p) = before.classpath_file.path {
-        let (changed, added_jars) = update_classpath_file(
-            Path::new(p),
-            base_proj,
-            tomcat_root.as_deref(),
-            &tomcat_runtime,
-            sync_web_lib_jars,
-        )?;
-        if changed {
-            updated_files.push(".classpath".to_string());
-            let detail_msg = if added_jars > 0 {
-                format!(
-                    ".classpath -> Tomcat '{}', added {} WEB-INF/lib JAR(s)",
-                    tomcat_runtime, added_jars
-                )
-            } else {
-                format!(".classpath -> Tomcat '{}'", tomcat_runtime)
-            };
-            changes.push(detail_msg);
+    if should_run("classpath_file") {
+        if let Some(ref p) = before.classpath_file.path {
+            let (changed, added_jars) = update_classpath_file(
+                Path::new(p),
+                base_proj,
+                tomcat_root.as_deref(),
+                &tomcat_runtime,
+                sync_web_lib_jars,
+            )?;
+            if changed {
+                updated_files.push(".classpath".to_string());
+                let detail_msg = if added_jars > 0 {
+                    format!(
+                        ".classpath -> Tomcat '{}', added {} WEB-INF/lib JAR(s)",
+                        tomcat_runtime, added_jars
+                    )
+                } else {
+                    format!(".classpath -> Tomcat '{}'", tomcat_runtime)
+                };
+                changes.push(detail_msg);
+            }
+        } else {
+            skipped_files.push(".classpath".to_string());
         }
-    } else {
-        skipped_files.push(".classpath".to_string());
     }
 
-    // 7. Create/Update Tomcat Context XML (conf/Catalina/<host>/<context>.xml)
-    if let Some(ref tc_root) = tomcat_root {
-        match crate::modules::tomcat_manager::ensure_tomcat_context_for_project_with_status(
-            tc_root,
-            &before.project_path,
-            Some(&portal_context_path),
-        ) {
-            Ok((changed, ctx_msg)) => {
-                if changed {
-                    updated_files.push("Tomcat Context".to_string());
-                    changes.push(ctx_msg);
+    if before.project_name.to_lowercase().contains("portal") {
+        for (index, status) in before.portal_files.iter().enumerate() {
+            if !should_run(&format!("portal_{}", index)) { continue; }
+            if let Some(path) = &status.path {
+                let path = Path::new(path);
+                let bytes = fs::read(path).map_err(|e| e.to_string())?;
+                let (content, encoding) = detect_and_decode_text(&bytes);
+                let updated = configure_portal_text(path, &content, &portal_domain);
+                if updated != content {
+                    write_preserved_text(path, &updated, encoding)?;
+                    updated_files.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    changes.push(format!("Portal configuration updated: {}", path.display()));
                 }
             }
-            Err(e) => {
-                changes.push(format!("Tomcat Context skipped: {}", e));
+        }
+    }
+
+    // 7. Create/Update Tomcat Context XML (conf/Catalina/<host>/<context>.xml) on full Auto Config
+    if target_key.is_none() {
+        if let Some(ref tc_root) = tomcat_root {
+            match crate::modules::tomcat_manager::ensure_tomcat_context_for_project_with_status(
+                tc_root,
+                &before.project_path,
+                Some(&portal_context_path),
+            ) {
+                Ok((changed, ctx_msg)) => {
+                    if changed {
+                        updated_files.push("Tomcat Context".to_string());
+                        changes.push(ctx_msg);
+                    }
+                }
+                Err(e) => {
+                    changes.push(format!("Tomcat Context skipped: {}", e));
+                }
             }
         }
     }
 
     let inspection = inspect_web_project(&before.project_path);
-    let message = if changes.is_empty() {
-        if skipped_files.is_empty() {
-            "All 6 Web configuration files are already up to date.".to_string()
-        } else {
-            format!(
-                "Existing configuration files are already up to date (missing: {}).",
-                skipped_files.join(", ")
-            )
-        }
-    } else {
-        let mut msg = format!(
-            "Applied Web Auto Config updates:\n- {}",
-            changes.join("\n- ")
-        );
-        if !skipped_files.is_empty() {
-            msg.push_str(&format!("\nSkipped missing: {}", skipped_files.join(", ")));
-        }
-        msg
+    let scope = match target_key {
+        None => "All config".to_string(),
+        Some("database_properties") => "database.properties".to_string(),
+        Some("ssoclient_properties") => "ssoclient.properties".to_string(),
+        Some("stcliblog4j_properties") => "stcliblog4j.properties".to_string(),
+        Some("web_xml") => "web.xml".to_string(),
+        Some("propertie_location") => "propertie.location".to_string(),
+        Some("classpath_file") => ".classpath".to_string(),
+        Some(key) => key.strip_prefix("portal_")
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| before.portal_files.get(index))
+            .and_then(|file| Path::new(&file.expected_path).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| key.to_string()),
     };
+    let mut message = if changes.is_empty() {
+        format!("{} is already up to date.", scope)
+    } else {
+        format!("{} updated:\n- {}", scope, changes.join("\n- "))
+    };
+    if !skipped_files.is_empty() {
+        message.push_str(&format!("\nMissing files: {}", skipped_files.join(", ")));
+    }
 
     Ok(WebAutoConfigResult {
         success: true,
@@ -2247,4 +2401,88 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         message,
         inspection,
     })
+}
+
+fn configure_portal_text(path: &Path, content: &str, domain: &str) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name == ".project" {
+        if content.contains("org.eclipse.wst.jsdt.core.jsNature") { return content.to_string(); }
+        return content.replace("</natures>", "\t<nature>org.eclipse.wst.jsdt.core.jsNature</nature>\n\t</natures>");
+    }
+    if name == "ssoserver.properties" {
+        let mut found = false;
+        let mut result = String::new();
+        for line in content.split_inclusive('\n') {
+            if line.trim_start().starts_with("SsoServerUrl=") {
+                found = true;
+                result.push_str(&format!("SsoServerUrl={}{}", domain.trim_end_matches('/'), if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" }));
+            } else { result.push_str(line); }
+        }
+        if !found { result.push_str(&format!("\nSsoServerUrl={}\n", domain.trim_end_matches('/'))); }
+        return result;
+    }
+    let authority = domain.trim().trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
+    let authority = authority.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut result = content.to_string();
+    // Retarget existing URL rewrites, including files configured on an earlier run.
+    for method in [".replaceAll(\"10.60.143.113:8080\",", ".replace(\"10.60.143.113:8080\","] {
+        let mut offset = 0;
+        while let Some(start) = result[offset..].find(method) {
+            let start = offset + start;
+            let tail = start + method.len();
+            let Some(quote) = result[tail..].find('"').map(|i| tail + i) else { break; };
+            let Some(end) = result[quote + 1..].find('"').map(|i| quote + 1 + i) else { break; };
+            let replacement = format!(".replace(\"10.60.143.113:8080\", \"{}\"", authority);
+            result.replace_range(start..end + 1, &replacement);
+            offset = start + replacement.len();
+        }
+    }
+    for expr in ["resultSet.getString( \"URL\" )", "outputRowBean.getUrl()", "daoOutputMenuItemBean.getUrl()"] {
+        let wrapped = format!("({0} == null ? null : {0}.replace(\"10.60.143.113:8080\", \"{1}\"))", expr, authority);
+        // Only transform the original setter expression, making repeat runs stable.
+        result = result.replace(&format!("setUrl( {} );", expr), &format!("setUrl( {} );", wrapped));
+        result = result.replace(&format!("setUrl({});", expr), &format!("setUrl({});", wrapped));
+    }
+    for var in ["domainurl", "urltx"] {
+        let source = if var == "domainurl" { "hmp" } else { "m" };
+        let original = format!("String {}=(String){}.get(\"DOMAIN_URL_TX\");", var, source);
+        if !result.contains(&format!("{} = {} == null", var, var)) {
+            result = result.replace(&original, &format!("{}\n\t\t\t\t\t{} = {} == null ? null : {}.replace(\"10.60.143.113:8080\", \"{}\");", original, var, var, var, authority));
+        }
+    }
+    result
+}
+
+fn inspect_portal_files(base: &Path, domain: &str) -> Vec<WebConfigFileStatus> {
+    if !base.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains("portal") { return Vec::new(); }
+    let java = "src/main/java/jp/co/vinculumjapan/mdware";
+    let paths = vec![base.join(".project"), find_properties_dir_file(base, "ssoserver.properties").unwrap_or_else(|| base.join("WebContent/WEB-INF/properties/ssoserver.properties")), base.join(java).join("portal/dao/web/impl/FunctionGroupDao.java"), base.join(java).join("portal/struts/action/BizmenuAction.java"), base.join(java).join("portal/struts/action/PortalmainAction.java"), base.join(java).join("sso/server/dao/web/impl/CreateUserAllUrlDao.java")];
+    paths.into_iter().map(|path| {
+        let display = format_display_windows_path(&path);
+        let found = path.is_file();
+        let needs_fix = fs::read(&path).map(|bytes| {
+            let (text, _) = detect_and_decode_text(&bytes);
+            configure_portal_text(&path, &text, domain) != text
+        }).unwrap_or(false);
+        WebConfigFileStatus { found, path: found.then(|| display.clone()), expected_path: display, needs_fix, status: if !found { "MISSING" } else if needs_fix { "NEEDS FIX" } else { "OK" }.to_string(), detail: "Portal configuration".to_string() }
+    }).collect()
+}
+
+#[cfg(test)]
+mod portal_config_tests {
+    use super::*;
+    #[test]
+    fn portal_urls_are_null_safe_idempotent_and_retargetable() {
+        let path = Path::new("FunctionGroupDao.java");
+        let original = "rowBean.setUrl( resultSet.getString( \"URL\" ) );";
+        let first = configure_portal_text(path, original, "http://localhost:8085");
+        assert!(first.contains("== null ? null"));
+        assert!(first.contains(".replace(\"10.60.143.113:8080\", \"localhost:8085\")"));
+        assert_eq!(configure_portal_text(path, &first, "http://localhost:8085"), first);
+        let second = configure_portal_text(path, &first, "http://localhost:9090");
+        assert!(!second.contains("localhost:8085"));
+        assert!(second.contains("localhost:9090"));
+        let server = "# comment\r\nSsoServerUrl=http://old\r\nPdaSsoServerUrl=http://keep\r\n";
+        assert_eq!(configure_portal_text(Path::new("ssoserver.properties"), server, "http://localhost:9090"), "# comment\r\nSsoServerUrl=http://localhost:9090\r\nPdaSsoServerUrl=http://keep\r\n");
+    }
 }
