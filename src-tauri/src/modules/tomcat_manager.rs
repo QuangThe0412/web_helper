@@ -1,4 +1,4 @@
-use crate::modules::db_manager::parse_properties_lowercased;
+use crate::modules::db_manager::{parse_properties_lowercased, split_property_key_value};
 use crate::modules::encoding::{
     detect_and_decode_text, detect_xml_declared_encoding, encode_text, escape_properties_value,
     TextEncoding,
@@ -152,6 +152,7 @@ pub struct PublicIpPreview {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TomcatCmdStatus {
+    pub state: String,
     pub running: bool,
     pub pid: Option<u32>,
     pub tomcat_path: Option<String>,
@@ -575,6 +576,8 @@ pub fn inspect_tomcat_config(
 
     let runtime_name = derive_eclipse_tomcat_runtime_name(Some(&tc_display));
     let mut host_name = "localhost".to_string();
+    let mut engine_name = "Catalina".to_string();
+    let mut context_xml_base: Option<PathBuf> = None;
     let mut app_base = "webapps".to_string();
     let mut connectors: Vec<TomcatConnectorInfo> = Vec::new();
     let mut server_xml_contexts: Vec<(String, Option<String>, String)> = Vec::new();
@@ -587,7 +590,11 @@ pub fn inspect_tomcat_config(
             let (raw, _) = detect_and_decode_text(&bytes);
             let clean = strip_xml_comments(&raw);
 
+            if let Some(engine_tag) = extract_xml_tags(&clean, "Engine").into_iter().next() {
+                engine_name = extract_xml_attr(&engine_tag, "name").unwrap_or_else(|| "Catalina".to_string());
+            }
             if let Some(host_tag) = extract_xml_tags(&clean, "Host").into_iter().next() {
+                context_xml_base = extract_xml_attr(&host_tag, "xmlBase").filter(|v| !v.trim().is_empty()).map(|v| { let path = PathBuf::from(v); if path.is_absolute() { path } else { tc_dir.join(path) } });
                 if let Some(name) = extract_xml_attr(&host_tag, "name").filter(|s| !s.is_empty()) {
                     host_name = name;
                 }
@@ -679,9 +686,9 @@ pub fn inspect_tomcat_config(
 
     // 2. Parse conf/Catalina/<host>/*.xml (active host first, then server.xml, then localhost fallback)
     let mut seen_ctx_paths: HashSet<String> = HashSet::new();
-    let mut catalina_dirs = vec![tc_dir.join("conf").join("Catalina").join(&host_name)];
+    let mut catalina_dirs = vec![context_xml_base.unwrap_or_else(|| tc_dir.join("conf").join(&engine_name).join(&host_name))];
     if !host_name.eq_ignore_ascii_case("localhost") {
-        catalina_dirs.push(tc_dir.join("conf").join("Catalina").join("localhost"));
+        catalina_dirs.push(tc_dir.join("conf").join(&engine_name).join("localhost"));
     }
     let mut seen_ctx_files = HashSet::new();
     for (dir_idx, c_dir) in catalina_dirs.into_iter().enumerate() {
@@ -711,17 +718,13 @@ pub fn inspect_tomcat_config(
                     continue;
                 }
                 let stem = xml_pb.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
-                let mut ctx_path = context_path_from_xml_stem(stem);
+                let ctx_path = context_path_from_xml_stem(stem);
                 let mut doc_base = None;
                 if let Ok(bytes) = fs::read(&xml_pb) {
                     let (raw, _) = detect_and_decode_text(&bytes);
                     let clean = strip_xml_comments(&raw);
                     if let Some(ctx_tag) = extract_xml_tags(&clean, "Context").into_iter().next() {
-                        if let Some(attr_path) =
-                            extract_xml_attr(&ctx_tag, "path").filter(|s| !s.is_empty())
-                        {
-                            ctx_path = normalize_context_path(&attr_path);
-                        }
+                        // Tomcat derives the deployed path from the XML filename, not its path attribute.
                         doc_base =
                             extract_xml_attr(&ctx_tag, "docBase").filter(|s| !s.trim().is_empty());
                     }
@@ -729,17 +732,7 @@ pub fn inspect_tomcat_config(
                 if !seen_ctx_paths.insert(ctx_path.to_lowercase()) {
                     continue;
                 }
-                let rel_source = format!(
-                    "conf/Catalina/{}/{}",
-                    c_dir
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("localhost"),
-                    xml_pb
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("context.xml")
-                );
+                let rel_source = xml_pb.strip_prefix(&tc_dir).map(|path| path.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| format_display_windows_path(&xml_pb));
                 raw_contexts.push((ctx_path, doc_base, rel_source));
             }
         }
@@ -1019,119 +1012,70 @@ pub fn inspect_tomcat_config(
 
 /// Uncomment `<role>` and `<user>` definitions inside commented blocks in `conf/tomcat-users.xml`
 /// (or insert default manager/admin roles & user if none exist).
+fn set_xml_attribute(tag: &str, name: &str, value: &str) -> String {
+    if extract_xml_attr(tag, name).is_some() { return replace_xml_attr_in_tag(tag, name, value).0; }
+    let index = tag.rfind("/>").or_else(|| tag.rfind('>')).unwrap_or(tag.len());
+    format!("{} {}=\"{}\"{}", &tag[..index], name, value, &tag[index..])
+}
+
 pub fn activate_tomcat_users(tomcat_path: &str) -> Result<String, String> {
-    let clean_tc = tomcat_path.trim().trim_matches('"').replace('/', "\\");
-    let tc_dir = Path::new(&clean_tc);
-    let users_pb = tc_dir.join("conf").join("tomcat-users.xml");
-    if !users_pb.is_file() {
-        return Err(format!(
-            "tomcat-users.xml not found at {}",
-            users_pb.display()
-        ));
+    let root = PathBuf::from(tomcat_path.trim().trim_matches('"'));
+    let path = root.join("conf").join("tomcat-users.xml");
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let (raw, encoding) = detect_and_decode_text(&bytes);
+    let roles = ["manager-gui", "manager-script", "manager-jmx", "manager-status", "admin-gui", "admin-script"];
+    let mut updated = raw.clone();
+    let active = strip_xml_comments(&raw);
+    let mut names: HashSet<String> = extract_xml_tags(&active, "user").iter().filter_map(|tag| extract_xml_attr(tag, "username")).collect();
+    let mut additions = Vec::new();
+    for role in roles {
+        if !extract_xml_tags(&active, "role").iter().any(|tag| extract_xml_attr(tag, "rolename").as_deref() == Some(role)) {
+            additions.push(format!("  <role rolename=\"{}\"/>", role));
+        }
     }
-
-    let bytes = fs::read(&users_pb)
-        .map_err(|e| format!("Failed to read '{}': {}", users_pb.display(), e))?;
-    let (raw, detected_enc) = detect_and_decode_text(&bytes);
-    let target_enc = detect_xml_declared_encoding(&raw, detected_enc);
-    let line_ending = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-
-    let clean_active = strip_xml_comments(&raw);
-    let has_active_roles = !extract_xml_tags(&clean_active, "role").is_empty();
-    let has_active_users = !extract_xml_tags(&clean_active, "user").is_empty();
-    if has_active_roles && has_active_users {
-        return Ok("Active roles and users already exist in conf/tomcat-users.xml.".to_string());
-    }
-
-    let mut out = String::with_capacity(raw.len() + 128);
-    let mut cursor = 0usize;
-    let mut uncommented_count = 0usize;
-
-    while let Some(rel_start) = raw[cursor..].find("<!--") {
-        let start = cursor + rel_start;
-        out.push_str(&raw[cursor..start]);
-        let after = &raw[start + 4..];
-        let Some(rel_end) = after.find("-->") else {
-            out.push_str(&raw[start..]);
-            cursor = raw.len();
-            break;
-        };
-        let block = &after[..rel_end];
-        let block_end = start + 4 + rel_end + 3;
-        let has_role_or_user = !extract_xml_tags(block, "role").is_empty()
-            || !extract_xml_tags(block, "user").is_empty();
-
-        if has_role_or_user {
-            for line in block.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let lower_t = trimmed.to_lowercase();
-                if lower_t.contains("<role ")
-                    || lower_t.contains("<role>")
-                    || lower_t.contains("<user ")
-                    || lower_t.contains("<user>")
-                {
-                    let sanitized = trimmed.replace("<must-be-changed>", "tomcat");
-                    out.push_str("  ");
-                    out.push_str(&sanitized);
-                    out.push_str(line_ending);
-                    uncommented_count += 1;
-                } else {
-                    out.push_str("  <!-- ");
-                    out.push_str(trimmed);
-                    out.push_str(" -->");
-                    out.push_str(line_ending);
-                }
+    for block in extract_xml_comment_blocks(&raw) {
+        for tag in extract_xml_tags(&block, "user") {
+            if let Some(name) = extract_xml_attr(&tag, "username") {
+                if names.insert(name) { additions.push(tag.replace("<must-be-changed>", "tomcat")); }
             }
-        } else {
-            out.push_str(&raw[start..block_end]);
         }
-        cursor = block_end;
     }
-    if cursor < raw.len() {
-        out.push_str(&raw[cursor..]);
+    if names.is_empty() { additions.push("<user username=\"admin\" password=\"admin\" roles=\"manager-gui\"/>".to_string()); }
+    let close = updated.rfind("</tomcat-users>").ok_or("Invalid tomcat-users.xml")?;
+    if !additions.is_empty() { updated.insert_str(close, &format!("{}\n", additions.join("\n"))); }
+    for tag in extract_xml_tags(&strip_xml_comments(&updated), "user") {
+        let existing = extract_xml_attr(&tag, "roles").unwrap_or_default();
+        let mut combined: Vec<String> = existing.split(',').map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).collect();
+        for role in roles { if !combined.iter().any(|value| value == role) { combined.push(role.to_string()); } }
+        updated = updated.replace(&tag, &set_xml_attribute(&tag, "roles", &combined.join(",")));
     }
-
-    if uncommented_count == 0 {
-        let default_entries = [
-            "  <role rolename=\"manager-gui\"/>",
-            "  <role rolename=\"admin-gui\"/>",
-            "  <user username=\"admin\" password=\"admin\" roles=\"manager-gui,admin-gui\"/>",
-        ]
-        .join(line_ending);
-        let lower_out = out.to_lowercase();
-        if let Some(close_idx) = lower_out.rfind("</tomcat-users>") {
-            let mut updated = String::with_capacity(out.len() + default_entries.len() + 8);
-            updated.push_str(&out[..close_idx]);
-            updated.push_str(&default_entries);
-            updated.push_str(line_ending);
-            updated.push_str(&out[close_idx..]);
-            out = updated;
-        } else {
-            out.push_str(line_ending);
-            out.push_str(&default_entries);
-            out.push_str(line_ending);
+    if updated != raw { fs::write(&path, encode_text(&updated, detect_xml_declared_encoding(&raw, encoding))?).map_err(|e| e.to_string())?; }
+    let mut manager_contexts = vec![root.join("webapps/manager/META-INF/context.xml"), root.join("webapps/host-manager/META-INF/context.xml")];
+    if let Ok(hosts) = fs::read_dir(root.join("conf/Catalina")) {
+        for host in hosts.filter_map(Result::ok) { for name in ["manager.xml", "host-manager.xml"] { manager_contexts.push(host.path().join(name)); } }
+    }
+    for context in manager_contexts.into_iter().filter(|path| path.is_file()) {
+        let bytes = fs::read(&context).map_err(|e| e.to_string())?;
+        let (raw, encoding) = detect_and_decode_text(&bytes);
+        let mut updated = raw.clone();
+        for tag in extract_xml_tags(&strip_xml_comments(&raw), "Valve") {
+            let class = extract_xml_attr(&tag, "className").unwrap_or_default();
+            let extra = if class.ends_with("RemoteCIDRValve") { "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" }
+                else if class.ends_with("RemoteAddrValve") { "127\\.\\d+\\.\\d+\\.\\d+|::1|0:0:0:0:0:0:0:1|10\\.\\d+\\.\\d+\\.\\d+|172\\.(1[6-9]|2[0-9]|3[01])\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+" } else { continue; };
+            let old = extract_xml_attr(&tag, "allow").unwrap_or_default();
+            let delimiter = if class.ends_with("RemoteCIDRValve") { "," } else { "|" };
+            let allowed = if old.contains(extra) { old } else if old.is_empty() { extra.to_string() } else { format!("{}{}{}", old, delimiter, extra) };
+            updated = updated.replace(&tag, &set_xml_attribute(&tag, "allow", &allowed));
         }
-        uncommented_count = 3;
+        if updated != raw { fs::write(&context, encode_text(&updated, detect_xml_declared_encoding(&raw, encoding))?).map_err(|e| e.to_string())?; }
     }
-
-    let encoded = encode_text(&out, target_enc)
-        .or_else(|_| encode_text(&out, TextEncoding::Utf8))
-        .map_err(|e| format!("Failed to encode tomcat-users.xml: {}", e))?;
-    fs::write(&users_pb, encoded)
-        .map_err(|e| format!("Failed to write '{}': {}", users_pb.display(), e))?;
-
-    Ok(format!(
-        "Activated {} role/user entries in conf/tomcat-users.xml.",
-        uncommented_count
-    ))
+    Ok("Enabled Manager/admin roles for existing users and Manager access from loopback/private LAN. Restart Tomcat to apply.".to_string())
 }
 
 const MAX_TOMCAT_CMD_LOGS: usize = 2000;
 
 struct TomcatProcessManager {
+    state: String,
     running: bool,
     pid: Option<u32>,
     tomcat_path: Option<String>,
@@ -1143,6 +1087,7 @@ struct TomcatProcessManager {
 impl Default for TomcatProcessManager {
     fn default() -> Self {
         Self {
+            state: "stopped".to_string(),
             running: false,
             pid: None,
             tomcat_path: None,
@@ -1173,6 +1118,7 @@ fn push_cmd_log(app: Option<&tauri::AppHandle>, line: String) {
 fn snapshot_cmd_status(message: impl Into<String>) -> TomcatCmdStatus {
     if let Ok(guard) = tomcat_mgr().lock() {
         TomcatCmdStatus {
+            state: guard.state.clone(),
             running: guard.running,
             pid: guard.pid,
             tomcat_path: guard.tomcat_path.clone(),
@@ -1182,6 +1128,7 @@ fn snapshot_cmd_status(message: impl Into<String>) -> TomcatCmdStatus {
         }
     } else {
         TomcatCmdStatus {
+            state: "error".to_string(),
             running: false,
             pid: None,
             tomcat_path: None,
@@ -1531,6 +1478,7 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
     base_url: String,
     pid: u32,
     tomcat_path: String,
+    run_seq: u64,
 ) {
     std::thread::spawn(move || {
         let mut br = BufReader::new(reader);
@@ -1547,9 +1495,18 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
                     } else {
                         clean
                     };
-                    let is_startup_done = line.to_lowercase().contains("server startup in");
+                    let lower = line.to_lowercase();
+                    let is_startup_done = lower.contains("server startup in");
+                    let failed = ["failed to start", "startup failed", "failed to initialize", "address already in use", "error deploying", "one or more listeners failed", "one or more filters failed"].iter().any(|text| lower.contains(text));
+                    let changed = if let Ok(mut guard) = tomcat_mgr().lock() {
+                        if guard.run_seq != run_seq || !guard.running || guard.state == "stopping" { false }
+                        else if failed { guard.state = "error".to_string(); true }
+                        else if is_startup_done && guard.state == "pending" { guard.state = "running".to_string(); true }
+                        else { false }
+                    } else { false };
+                    if changed { let _ = app.emit("tomcat-cmd-status", snapshot_cmd_status(if failed { "Tomcat startup/deployment failed. Check LOG." } else { "Tomcat startup completed." })); }
                     push_cmd_log(Some(&app), line);
-                    if is_startup_done && !startup_emitted.swap(true, Ordering::SeqCst) {
+                    if is_startup_done && tomcat_mgr().lock().map(|g| g.run_seq == run_seq && g.state == "running").unwrap_or(false) && !startup_emitted.swap(true, Ordering::SeqCst) {
                         let _ = app.emit(
                             "tomcat-started-ready",
                             TomcatStartedReadyPayload {
@@ -1567,7 +1524,50 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
 
 /// Start local Apache Tomcat in the background (`catalina.bat run`, hidden window)
 /// and stream stdout/stderr to the embedded CMD console.
-pub fn start_tomcat_background(
+pub fn start_tomcat_background(app: tauri::AppHandle, tomcat_path: Option<&str>) -> Result<TomcatCmdStatus, String> {
+    let result = start_tomcat_background_inner(app.clone(), tomcat_path);
+    if let Err(ref error) = result {
+        if let Ok(mut guard) = tomcat_mgr().lock() { if !guard.running { guard.state = "error".to_string(); } }
+        let _ = app.emit("tomcat-cmd-status", snapshot_cmd_status(error.clone()));
+    }
+    result
+}
+
+// Ensure every context shown from localhost is available to the configured Host.
+fn prepare_loaded_contexts(tc_dir: &Path, host_name: &str) -> Result<usize, String> {
+    let server = tc_dir.join("conf").join("server.xml");
+    let bytes = fs::read(&server).map_err(|e| e.to_string())?;
+    let (raw, encoding) = detect_and_decode_text(&bytes);
+    let clean = strip_xml_comments(&raw);
+    let host = extract_xml_tags(&clean, "Host").into_iter()
+        .find(|tag| extract_xml_attr(tag, "name").as_deref() == Some(host_name))
+        .ok_or("Configured Tomcat Host was not found")?;
+    let engine = extract_xml_tags(&clean, "Engine").first().and_then(|tag| extract_xml_attr(tag, "name")).unwrap_or_else(|| "Catalina".to_string());
+    let target = extract_xml_attr(&host, "xmlBase").filter(|path| !path.is_empty()).map(|path| {
+        let path = PathBuf::from(path); if path.is_absolute() { path } else { tc_dir.join(path) }
+    }).unwrap_or_else(|| tc_dir.join("conf").join(&engine).join(host_name));
+    fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    let source = tc_dir.join("conf").join("Catalina").join("localhost");
+    if source.is_dir() && source != target {
+        for entry in fs::read_dir(&source).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if !path.is_file() || !path.extension().map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("xml")).unwrap_or(false) { continue; }
+            let destination = target.join(path.file_name().ok_or("Invalid context filename")?);
+            // Active-host definitions take precedence, matching the Context Loaded list.
+            if !destination.exists() { fs::copy(&path, &destination).map_err(|e| format!("Cannot load {}: {}", path.display(), e))?; }
+        }
+    }
+    let (host_updated, _) = replace_xml_attr_in_tag(&host, "deployOnStartup", "true");
+    let (host_updated, _) = replace_xml_attr_in_tag(&host_updated, "deployXML", "true");
+    if host_updated != host {
+        let updated = raw.replace(&host, &host_updated);
+        fs::write(&server, encode_text(&updated, detect_xml_declared_encoding(&raw, encoding))?).map_err(|e| e.to_string())?;
+    }
+    Ok(fs::read_dir(&target).map_err(|e| e.to_string())?.filter_map(Result::ok)
+        .filter(|entry| entry.path().is_file() && entry.path().extension().map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("xml")).unwrap_or(false)).count())
+}
+
+fn start_tomcat_background_inner(
     app: tauri::AppHandle,
     tomcat_path: Option<&str>,
 ) -> Result<TomcatCmdStatus, String> {
@@ -1577,6 +1577,7 @@ pub fn start_tomcat_background(
             .map_err(|_| "Failed to lock Tomcat process manager.".to_string())?;
         if guard.running {
             return Ok(TomcatCmdStatus {
+                state: guard.state.clone(),
                 running: true,
                 pid: guard.pid,
                 tomcat_path: guard.tomcat_path.clone(),
@@ -1629,6 +1630,9 @@ pub fn start_tomcat_background(
         }
     }
 
+    activate_tomcat_users(&tc_str)?;
+    let context_count = prepare_loaded_contexts(&tc_dir, &insp.host_name)?;
+    push_cmd_log(Some(&app), format!("[WEB HELPER] Loading all {} context XML(s) for Host {} (including Catalina/localhost).", context_count, insp.host_name));
     let java_home_env = resolve_java_home_for_tomcat();
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/C", "catalina.bat", "run"])
@@ -1659,6 +1663,7 @@ pub fn start_tomcat_background(
             .map_err(|_| "Failed to lock Tomcat process manager.".to_string())?;
         guard.run_seq += 1;
         guard.running = true;
+        guard.state = "pending".to_string();
         guard.pid = Some(pid);
         guard.tomcat_path = Some(tc_str.clone());
         guard.url = Some(url.clone());
@@ -1673,7 +1678,7 @@ pub fn start_tomcat_background(
         ),
     );
     let status = snapshot_cmd_status(format!(
-        "Started Apache Tomcat ({}) in background at {}.",
+        "Starting Apache Tomcat ({}) at {}; waiting for startup completion.",
         insp.runtime_name, url
     ));
     let _ = app.emit("tomcat-cmd-status", status.clone());
@@ -1688,6 +1693,7 @@ pub fn start_tomcat_background(
             url.clone(),
             pid,
             tc_str.clone(),
+            my_seq,
         );
     }
     if let Some(err) = stderr {
@@ -1699,6 +1705,7 @@ pub fn start_tomcat_background(
             url.clone(),
             pid,
             tc_str.clone(),
+            my_seq,
         );
     }
 
@@ -1707,6 +1714,7 @@ pub fn start_tomcat_background(
         let should_emit = {
             if let Ok(mut guard) = tomcat_mgr().lock() {
                 if guard.run_seq == my_seq && guard.running {
+                    guard.state = if guard.state == "stopping" { "stopped" } else { "error" }.to_string();
                     guard.running = false;
                     guard.pid = None;
                     true
@@ -1784,6 +1792,8 @@ pub fn stop_tomcat_background(app: Option<&tauri::AppHandle>) -> Result<TomcatCm
         return Ok(snapshot_cmd_status("Apache Tomcat is not running."));
     }
 
+    if let Ok(mut guard) = tomcat_mgr().lock() { guard.state = "stopping".to_string(); }
+    if let Some(handle) = app { let _ = handle.emit("tomcat-cmd-status", snapshot_cmd_status("Stopping Tomcat...")); }
     push_cmd_log(
         app,
         format!(
@@ -1857,6 +1867,7 @@ pub fn stop_tomcat_background(app: Option<&tauri::AppHandle>) -> Result<TomcatCm
     if let Ok(mut guard) = tomcat_mgr().lock() {
         if guard.run_seq == cur_seq {
             guard.run_seq += 1;
+            guard.state = "stopped".to_string();
             guard.running = false;
             guard.pid = None;
         }
@@ -3202,4 +3213,119 @@ pub(crate) fn apply_public_ip_with_value(
         changes,
         message,
     })
+}
+
+
+pub fn detect_tomcat_machine_ip() -> Result<String, String> {
+    let interfaces = list_network_interface_ips();
+    interfaces.iter().filter(|entry| entry.ip.starts_with("172."))
+        .min_by_key(|entry| entry.is_virtual)
+        .map(|entry| entry.ip.clone()).map(Ok)
+        .unwrap_or_else(detect_local_machine_ip)
+}
+
+pub fn save_tomcat_url(tomcat_path: &str, project_path: Option<&str>, target_url: &str) -> Result<String, String> {
+    let url = tauri::Url::parse(target_url.trim()).map_err(|e| e.to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some()
+        || url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err("Enter a Tomcat base URL such as http://172.16.0.196:8085".to_string());
+    }
+    let host = url.host_str().ok_or("URL is missing a host")?;
+    if !host.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-') {
+        return Err("Use an IPv4 address or hostname for Tomcat.".to_string());
+    }
+    let port = url.port_or_known_default().filter(|port| *port > 0).ok_or("Invalid URL port")?.to_string();
+    let info = inspect_tomcat_config(Some(tomcat_path), project_path);
+    let old_url = info.configured_url.as_deref().ok_or("Tomcat has no HTTP connector")?;
+    if tauri::Url::parse(old_url).map_err(|e| e.to_string())?.scheme() != url.scheme() {
+        return Err("Keep the connector's existing HTTP/HTTPS scheme when editing this URL.".to_string());
+    }
+    let target = url.as_str().trim_end_matches('/').to_string();
+    let server_path = PathBuf::from(info.server_xml_path.as_ref().ok_or("server.xml not found")?);
+    let bytes = fs::read(&server_path).map_err(|e| e.to_string())?;
+    let (raw, encoding) = detect_and_decode_text(&bytes);
+    let (mut updated, _) = rewrite_server_xml_host_and_address(&raw, host);
+    let mut cursor = 0;
+    while let Some(relative) = updated[cursor..].find('<') {
+        let start = cursor + relative;
+        if updated[start..].starts_with("<!--") {
+            cursor = updated[start..].find("-->").map(|end| start + end + 3).unwrap_or(updated.len());
+            continue;
+        }
+        let Some(end) = updated[start..].find('>').map(|end| start + end + 1) else { break; };
+        let tag = &updated[start..end];
+        if tag.to_lowercase().starts_with("<connector") && extract_xml_attr(tag, "port") == info.http_port {
+            let (replacement, _) = replace_xml_attr_in_tag(tag, "port", &port);
+            updated.replace_range(start..end, &replacement);
+            break;
+        }
+        cursor = end;
+    }
+    let encoded = encode_text(&updated, detect_xml_declared_encoding(&raw, encoding))?;
+    let mut planned: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)> = vec![(server_path, Some(bytes), encoded)];
+    // Carry existing deployments to the renamed Tomcat virtual host.
+    let root = Path::new(tomcat_path).join("conf").join("Catalina");
+    if !info.host_name.eq_ignore_ascii_case(host) && root.join(&info.host_name).is_dir() {
+        for entry in fs::read_dir(root.join(&info.host_name)).map_err(|e| e.to_string())? {
+            let source = entry.map_err(|e| e.to_string())?.path();
+            if source.extension().and_then(|value| value.to_str()) != Some("xml") { continue; }
+            let destination = root.join(host).join(source.file_name().ok_or("Invalid context file")?);
+            if !destination.exists() {
+                planned.push((destination, None, fs::read(&source).map_err(|e| e.to_string())?));
+            }
+        }
+    }
+    if let Some(project) = project_path {
+        let base = Path::new(project);
+        let inspection = crate::modules::web_config::inspect_web_project(project);
+        let mut files: Vec<PathBuf> = find_sso_client_properties_file(base).into_iter().collect();
+        files.extend(inspection.portal_files.iter().filter_map(|file| file.path.as_ref()).map(PathBuf::from)
+            .filter(|path| path.file_name().and_then(|name| name.to_str()) != Some(".project")));
+        for path in files {
+            let original = fs::read(&path).map_err(|e| e.to_string())?;
+            let (text, encoding) = detect_and_decode_text(&original);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let new_text = if name.eq_ignore_ascii_case("ssoclient.properties") || name.eq_ignore_ascii_case("ssoclien.properties") {
+                let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                let mut found = false;
+                let mut lines = Vec::new();
+                for line in text.lines() {
+                    if let Some((key, separator, _)) = split_property_key_value(line) {
+                        if key.trim().eq_ignore_ascii_case("portaldomain") {
+                            found = true;
+                            lines.push(format!("{}{}{}", key, separator, if separator == ',' { target.clone() } else { escape_properties_value(&target) }));
+                            continue;
+                        }
+                    }
+                    lines.push(line.to_string());
+                }
+                if !found { lines.push(format!("PortalDomain={}", escape_properties_value(&target))); }
+                let mut result = lines.join(ending);
+                if text.ends_with('\n') { result.push_str(ending); }
+                result
+            } else { crate::modules::web_config::configure_portal_text(&path, &text, &target) };
+            planned.push((path, Some(original), encode_text(&new_text, encoding)?));
+        }
+    }
+    let mut written = Vec::new();
+    let save_result = (|| -> Result<(), String> {
+        for (index, (path, previous, next)) in planned.iter().enumerate() {
+            if previous.as_ref() == Some(next) { continue; }
+            if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            written.push(index);
+            fs::write(path, next).map_err(|e| format!("{}: {}", path.display(), e))?;
+        }
+        crate::modules::settings::save_web_defaults(None, None, None, None, Some(&target), Some(tomcat_path), None)?;
+        Ok(())
+    })();
+    if let Err(error) = save_result {
+        let mut rollback_errors = Vec::new();
+        for index in written.into_iter().rev() {
+            let (path, previous, _) = &planned[index];
+            let result = match previous { Some(bytes) => fs::write(path, bytes), None => fs::remove_file(path) };
+            if let Err(failure) = result { rollback_errors.push(format!("{}: {}", path.display(), failure)); }
+        }
+        return Err(format!("Save failed: {}. Rollback errors: {}", error, rollback_errors.join(", ")));
+    }
+    Ok(format!("Saved {} and synchronized project IP configuration. Restart Tomcat to use the updated server configuration.", target))
 }

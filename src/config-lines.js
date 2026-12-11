@@ -1,0 +1,60 @@
+export function configurationLines(path, content) {
+  const name = (path || '').split(/[\\/]/).pop().toLowerCase();
+  const lines = content.split('\n');
+  const marked = [];
+  let propertyDir = false;
+  let xmlComment = false;
+  let javaComment = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (name.endsWith('.java')) {
+      if (trimmed.startsWith('/*')) javaComment = true;
+      if (javaComment) { if (trimmed.includes('*/')) javaComment = false; continue; }
+    }
+    if (trimmed.startsWith('<!--')) xmlComment = true;
+    if (xmlComment) { if (trimmed.includes('-->')) xmlComment = false; continue; }
+    if (!trimmed || /^(#|!|\/\/)/.test(trimmed)) continue;
+    let match = false;
+    switch (name) {
+      case 'database.properties':
+        match = /^(driver|url|user|pswd|password|database_name|initarray|maxarray)\s*[,=:]/i.test(trimmed);
+        break;
+      case 'ssoclient.properties':
+      case 'ssoclien.properties':
+        match = /^Portal(ContextPath|Domain)\s*[,=:]/i.test(trimmed);
+        break;
+      case 'ssoserver.properties':
+        match = /^(SsoServerUrl|PortalContextPath|ContextPath)\s*[,=:]/i.test(trimmed);
+        break;
+      case 'stcliblog4j.properties':
+        match = /^log4j\.appender\..*\.File\s*[=:]/i.test(trimmed);
+        break;
+      case 'propertie.location':
+        match = true;
+        break;
+      case 'web.xml':
+        if (/<param-name>\s*property-dir\s*<\/param-name>/i.test(line)) propertyDir = true;
+        match = propertyDir && /<param-(name|value)>/i.test(line);
+        if (propertyDir && /<\/param-value>/i.test(line)) propertyDir = false;
+        break;
+      case '.classpath':
+        match = /runtimeTarget|j2ee\.internal\.(web|module)\.container|WEB-INF[\\/]lib|<\/classpath>/i.test(line);
+        break;
+      case '.project':
+        match = /<\/?natures>|jsNature/.test(line);
+        break;
+      case 'functiongroupdao.java':
+      case 'bizmenuaction.java':
+      case 'portalmainaction.java':
+      case 'createuserallurldao.java':
+        match = name === 'createuserallurldao.java'
+          ? /^\s*(?:String\s+)?(?:domainurl|urltx)\s*=/.test(line)
+          : /\.setUrl\s*\(/.test(line) && /resultSet\.getString\s*\(\s*"URL"|(?:outputRowBean|daoOutputMenuItemBean)\.getUrl\s*\(/.test(line);
+        break;
+    }
+    if (match) marked.push(index);
+  }
+  return marked;
+}
+

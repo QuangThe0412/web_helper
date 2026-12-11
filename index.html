@@ -101,12 +101,12 @@
 
       <!-- Row 5: Mode, Production Ant Controls & Quick Action Bar -->
       <div class="toolbar-row build-control-row">
-        <label for="select-run-mode" class="row-label" style="min-width: auto;">Mode:</label>
-        <select id="select-run-mode" class="select-run-mode"
+        <label for="select-run-mode" class="row-label">Mode:</label>
+        <div class="mode-select-wrap"><select id="select-run-mode" class="select-run-mode"
           title="Switch between Dev (Eclipse/Source) and Production (Ant Build) mode">
           <option value="dev" selected>DEV</option>
           <option value="prod">Production</option>
-        </select>
+        </select><span aria-hidden="true" class="mode-select-arrow">&#9660;</span></div>
 
         <div id="prod-ant-controls" class="prod-ant-controls" style="display: none;">
           <label for="select-ant-target" class="row-label" style="min-width: auto;">Target:</label>
@@ -126,12 +126,6 @@
             Cancel
           </button>
         </div>
-
-        <span id="badge-overall-status" class="badge badge-gray">READY</span>
-        <span id="web-lib-summary-badge" class="badge badge-gray"
-          title="JAR files in WebContent/WEB-INF/lib vs .classpath">
-          WEB-INF/lib: 0 JARs
-        </span>
         <div class="toolbar-spacer"></div>
         <div class="toolbar-action-group">
           <button id="btn-public-ip" class="win95-btn"
@@ -288,6 +282,16 @@
           <textarea id="code-editor-textarea" class="code-editor-textarea text-mono" spellcheck="false" wrap="off"
             readonly
             placeholder="Select a Web project directory above to inspect and edit configuration files."></textarea>
+        </div>
+        <div class="preview-text-toolbar">
+          <label for="preview-font">Font:</label>
+          <select id="preview-font" title="Font hiển thị tiếng Nhật; không thay đổi encoding hay nội dung file.">
+            <option value="ms-gothic">MS Gothic</option>
+            <option value="yu-gothic">Yu Gothic</option>
+            <option value="meiryo">Meiryo</option>
+            <option value="consolas">Consolas</option>
+          </select>
+          <span title="Tự nhận diện UTF-8/BOM hoặc MS932 (Windows-31J/Shift-JIS). Khi Save giữ encoding của file; ký tự không biểu diễn được sẽ báo lỗi.">Encoding: Auto · UTF-8 / MS932 (Shift-JIS)</span>
         </div>
         <div id="config-checklist-resizer" role="separator" tabindex="0" aria-label="Resize configuration status" aria-orientation="horizontal" aria-controls="config-checklist" aria-valuemin="64" aria-valuenow="150" title="Drag to resize configuration status"></div>
         <section id="config-checklist" aria-label="Configuration status"><div class="config-checklist-title">Configuration status</div><div id="config-checklist-items"></div></section>
@@ -721,7 +725,7 @@
             <tr>
               <td class="lbl">Configured URL:</td>
               <td>
-                <div id="modal-tomcat-url" class="path-scroll-box text-mono">-</div>
+                <input id="modal-tomcat-url" type="text" class="db-quick-input text-mono" aria-label="Tomcat configured URL" placeholder="http://172.16.0.196:8085" />
               </td>
             </tr>
             <tr>
@@ -803,6 +807,13 @@
             </table>
           </div>
         </div>
+        <div id="tomcat-url-save-status" role="status"></div>
+        <div class="modal-bottom-bar">
+          <button id="tomcat-url-auto" class="win95-btn">Auto Config</button>
+          <button id="tomcat-url-save" class="win95-btn btn-bold">Save</button>
+          <div class="flex-spacer"></div>
+          <button id="tomcat-url-close" class="win95-btn">Close</button>
+        </div>
       </div>
     </div>
   </div>
@@ -825,23 +836,14 @@
         </div>
         <table class="modal-info-table">
           <tr>
-            <td class="lbl">Current IP:</td>
+            <td class="lbl">Tomcat IP:</td>
             <td>
               <div id="modal-pubip-chips" class="pubip-chips-wrap"></div>
             </td>
           </tr>
+
           <tr>
-            <td class="lbl">External:</td>
-            <td>
-              <div id="pubip-open-ips-status" class="pubip-open-ips-text">-</div>
-            </td>
-          </tr>
-          <tr>
-            <td class="lbl">Listening:</td>
-            <td id="pubip-port-listen-status">-</td>
-          </tr>
-          <tr>
-            <td class="lbl">Firewall:</td>
+            <td class="lbl">Port Open:</td>
             <td>
               <div class="pubip-pf-row">
                 <span id="pubip-fw-status">-</span>
@@ -853,14 +855,17 @@
           <tr>
             <td class="lbl">Port Forward:</td>
             <td>
-              <div class="pubip-pf-row">
-                <span>Public Port</span>
-                <input id="pubip-pf-listen-port" type="number" min="1" max="65535" class="cfg-input cfg-input-port text-mono" placeholder="8080" title="External port on this machine" />
-                <span>&#8594; Local</span>
-                <input id="pubip-pf-target-ip" type="text" class="cfg-input cfg-input-ip text-mono" value="127.0.0.1" placeholder="127.0.0.1" title="Target local IP" />
-                <span>:</span>
-                <input id="pubip-pf-target-port" type="number" min="1" max="65535" class="cfg-input cfg-input-port text-mono" placeholder="8080" title="Target local app port" />
-                <button id="modal-btn-add-pf" type="button" class="win95-btn btn-xs btn-bold" title="Forward external LAN traffic to local app and open Firewall (Admin)">Forward</button>
+              <div class="port-forward-form">
+                <div class="port-forward-help" title="Máy khác truy cập IP máy này:cổng nhận. Ứng dụng chuyển kết nối TCP đến IP đích:cổng đích bên dưới.">Máy khác → Cổng nhận trên máy này → Ứng dụng đích</div>
+                <label for="pubip-pf-target-ip" title="Tự lấy từ URL đã lưu trong modal Apache Tomcat. Không chỉnh tại đây.">IP đích (Tomcat)</label>
+                <input id="pubip-pf-target-ip" type="text" class="cfg-input text-mono" disabled title="IP Tomcat đã cấu hình; thay đổi tại modal Apache Tomcat." />
+                <label for="pubip-pf-target-port" title="Tự lấy cổng của Apache Tomcat, không phải cổng kiểm tra firewall.">Cổng ứng dụng</label>
+                <input id="pubip-pf-target-port" type="number" class="cfg-input text-mono" disabled title="Cổng Tomcat đã cấu hình; thay đổi tại modal Apache Tomcat." />
+                <label for="pubip-pf-listen-port" title="Cổng máy ngoài dùng để kết nối. Chọn cổng khác cổng Tomcat khi tạo chuyển tiếp trên cùng máy.">Cổng nhận</label>
+                <input id="pubip-pf-listen-port" type="number" min="1" max="65535" class="cfg-input text-mono" placeholder="8085" title="Cổng nhận kết nối từ máy ngoài; link bên dưới tự cập nhật theo giá trị này." />
+                <label for="pubip-pf-external-link" title="Địa chỉ được ghép từ IP Tomcat và cổng nhận. Chỉ truy cập được khi Tomcat và cấu hình mạng hoạt động.">Link máy ngoài</label>
+                <a id="pubip-pf-external-link" class="text-mono" href="#" title="IP Tomcat + cổng nhận; bấm để mở thử. Link này không phải xác nhận kết nối đã thành công.">Chưa có thông tin Tomcat</a>
+                <button id="modal-btn-add-pf" type="button" class="win95-btn btn-xs btn-bold" title="Tạo quy tắc chuyển cổng và mở firewall cho cổng nhận. Ví dụ IP-Tomcat:8085 → IP-Tomcat:8080.">Thêm chuyển cổng</button>
               </div>
             </td>
           </tr>
@@ -872,8 +877,8 @@
           <table class="tomcat-subtable">
             <thead>
               <tr>
-                <th style="width: 34%;">Public Port</th>
-                <th style="width: 44%;">Forward To (Local)</th>
+                <th style="width: 34%;" title="Địa chỉ và cổng máy này nhận kết nối từ bên ngoài.">Cổng nhận</th>
+                <th style="width: 44%;" title="IP và cổng ứng dụng nhận kết nối được chuyển tiếp.">Ứng dụng đích</th>
                 <th style="width: 22%;">Action</th>
               </tr>
             </thead>
@@ -884,6 +889,20 @@
         </div>
 
         <div id="modal-pubip-result" class="autoconfig-summary" style="display: none;"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-portal-java" class="win95-modal-backdrop" style="display: none;">
+    <div class="window win95-modal-window" style="width: 480px;">
+      <div class="title-bar"><div class="title-bar-text">Portal Java URL Config</div><div class="title-bar-controls"><button id="portal-java-close" aria-label="Close">x</button></div></div>
+      <div class="window-body modal-content-box">
+        <label for="portal-java-source">Source IP / host to replace:</label>
+        <input id="portal-java-source" class="db-quick-input" type="text" placeholder="IP or hostname:port" autocomplete="off" />
+        <label for="portal-java-target">Tomcat IP / host (from Apache config):</label>
+        <input id="portal-java-target" class="db-quick-input" type="text" readonly />
+        <div id="portal-java-error" role="status"></div>
+        <div class="modal-bottom-bar"><button id="portal-java-confirm" class="win95-btn btn-bold">Config</button><div class="flex-spacer"></div><button id="portal-java-cancel" class="win95-btn" aria-label="Close">Cancel</button></div>
       </div>
     </div>
   </div>

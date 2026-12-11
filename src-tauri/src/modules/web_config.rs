@@ -41,12 +41,30 @@ pub struct WebConfigFileStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortalJavaRuntimeCheck {
+    pub source_path: String,
+    pub class_path: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeConfigCheck {
+    pub key: String,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebProjectInspection {
     pub is_valid_directory: bool,
     pub project_path: String,
     pub project_name: String,
     pub git_branch: Option<String>,
     pub portal_files: Vec<WebConfigFileStatus>,
+    pub portal_java_runtime: Vec<PortalJavaRuntimeCheck>,
+    pub runtime_config_checks: Vec<RuntimeConfigCheck>,
     pub expected_properties_dir: String,
     pub expected_log_dir: String,
     pub expected_web_lib_rel: String,
@@ -93,6 +111,7 @@ pub struct WebAutoConfigRequest {
     pub propertie_location_dir: Option<String>,
     pub sync_web_lib_jars: Option<bool>,
     pub target_key: Option<String>,
+    pub java_source_host: Option<String>,
 }
 
 impl Default for WebAutoConfigRequest {
@@ -112,6 +131,7 @@ impl Default for WebAutoConfigRequest {
             propertie_location_dir: None,
             sync_web_lib_jars: None,
             target_key: None,
+            java_source_host: None,
         }
     }
 }
@@ -392,7 +412,8 @@ pub fn detect_local_tomcat(project_path: &str) -> Option<String> {
     let settings = load_settings();
     if let Some(ref saved) = settings.tomcat_root {
         let p = PathBuf::from(saved.trim().replace('/', "\\"));
-        if p.is_dir() {
+        if !saved.trim().is_empty() {
+            // A selected installation is authoritative; report invalid paths instead of switching instances.
             return Some(format_display_windows_path(&p).replace('\\', "/"));
         }
     }
@@ -1205,9 +1226,8 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let expected_log_dir = format!("{}/log", proj_slash);
 
     let detected_tomcat_path = detect_local_tomcat(&display_proj);
-    let derived_tomcat_runtime = settings
-        .tomcat_runtime_name
-        .clone()
+    let derived_tomcat_runtime = parse_classpath_tomcat_and_libs(&base_proj.join(".classpath")).0
+        .or_else(|| settings.tomcat_runtime_name.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| derive_eclipse_tomcat_runtime_name(detected_tomcat_path.as_deref()));
 
@@ -1216,7 +1236,9 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let default_db_user = settings.default_db_user.clone();
     let default_db_password = settings.default_db_password.clone();
     let default_portal_context_path = format!("/{}", project_name);
-    let default_portal_domain = settings.default_portal_domain.clone();
+    let default_portal_domain = detected_tomcat_path.as_deref()
+        .and_then(|path| crate::modules::tomcat_manager::inspect_tomcat_config(Some(path), None).configured_url)
+        .unwrap_or_else(|| settings.default_portal_domain.clone());
 
     let exp_db_path =
         format_display_windows_path(&expected_props_dir_pb.join("database.properties"));
@@ -1244,6 +1266,8 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
             project_name,
             git_branch: None,
             portal_files: Vec::new(),
+            portal_java_runtime: Vec::new(),
+            runtime_config_checks: Vec::new(),
             expected_properties_dir,
             expected_log_dir,
             expected_web_lib_rel: web_lib_rel,
@@ -1449,11 +1473,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
                 missing_lib_jars.push(jar.clone());
             }
         }
-        let rt_mismatch = cur_rt
-            .as_deref()
-            .map(|r| !r.eq_ignore_ascii_case(&derived_tomcat_runtime))
-            .unwrap_or(true);
-        let needs_fix = rt_mismatch || has_ext_tc;
+        let needs_fix = has_ext_tc;
         let libs_summary = if has_web_app_container {
             format!(
                 "{} JAR(s) via Web App Libraries container",
@@ -1469,7 +1489,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
                 libs_summary
             )
         } else {
-            format!("Tomcat OK ({}) | {}", derived_tomcat_runtime, libs_summary)
+            format!("Tomcat runtime (manual review): {} | {}", cur_rt.as_deref().unwrap_or("(none)"), libs_summary)
         };
         WebConfigFileStatus {
             found: true,
@@ -1519,6 +1539,8 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
 
     let git_branch = detect_git_branch(base_proj);
     let portal_files = inspect_portal_files(base_proj, &default_portal_domain);
+    let portal_java_runtime = inspect_portal_java_runtime(base_proj, &portal_files);
+    let runtime_config_checks = inspect_properties_runtime(base_proj, &actual_props_dir_slash, current_property_dir.as_deref(), detected_tomcat_path.as_deref());
 
     WebProjectInspection {
         is_valid_directory: true,
@@ -1526,6 +1548,8 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         project_name,
         git_branch,
         portal_files,
+        portal_java_runtime,
+        runtime_config_checks,
         expected_properties_dir: actual_props_dir_slash,
         expected_log_dir,
         expected_web_lib_rel: web_lib_rel,
@@ -1558,8 +1582,8 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
 
 fn write_preserved_text(path: &Path, text: &str, encoding: TextEncoding) -> Result<(), String> {
     let encoded = encode_text(text, encoding)
-        .or_else(|_| encode_text(text, TextEncoding::Utf8))
         .map_err(|e| format!("Failed to encode '{}': {}", path.display(), e))?;
+    super::config_backup::capture(path)?;
     fs::write(path, encoded).map_err(|e| format!("Failed to write '{}': {}", path.display(), e))
 }
 
@@ -1925,7 +1949,7 @@ fn update_classpath_file(
     cp_file: &Path,
     base_proj: &Path,
     tomcat_root: Option<&str>,
-    target_runtime_name: &str,
+    _target_runtime_name: &str,
     sync_web_lib_jars: bool,
 ) -> Result<(bool, usize), String> {
     let bytes =
@@ -1939,8 +1963,6 @@ fn update_classpath_file(
     };
     let trailing_newline = content.ends_with('\n');
 
-    const TOMCAT_PREFIX: &str =
-        "org.eclipse.jst.server.core.container/org.eclipse.jst.server.tomcat.runtimeTarget/";
 
     let web_rel_prefix = detect_web_rel_prefix(base_proj);
     let web_lib_rel = format!("{}/WEB-INF/lib", web_rel_prefix);
@@ -1948,7 +1970,6 @@ fn update_classpath_file(
 
     let mut out_lines = Vec::new();
     let mut changed = false;
-    let mut found_tomcat_con = false;
     let mut existing_refs = HashSet::new();
     let clean_tomcat_slash = tomcat_root
         .map(|s| normalize_slash_trim(s))
@@ -1960,19 +1981,7 @@ fn update_classpath_file(
             let start_q = p_idx + "path=\"".len();
             if let Some(end_rel) = raw_line[start_q..].find('"') {
                 let old_path = &raw_line[start_q..start_q + end_rel];
-                if old_path.starts_with(TOMCAT_PREFIX) {
-                    found_tomcat_con = true;
-                    let desired_con = format!("{}{}", TOMCAT_PREFIX, target_runtime_name);
-                    if old_path != desired_con {
-                        line = format!(
-                            "{}{}{}",
-                            &raw_line[..start_q],
-                            desired_con,
-                            &raw_line[start_q + end_rel..]
-                        );
-                        changed = true;
-                    }
-                } else if raw_line.contains("kind=\"lib\"") {
+                if raw_line.contains("kind=\"lib\"") {
                     let old_norm = old_path.replace('\\', "/").to_lowercase();
                     if old_norm.contains("tomcat") && Path::new(old_path).is_absolute() {
                         if let (Some(tc_slash), Some(jar_fname)) = (
@@ -2005,13 +2014,6 @@ fn update_classpath_file(
     }
 
     let mut additions = Vec::new();
-    if !found_tomcat_con {
-        changed = true;
-        additions.push(format!(
-            "\t<classpathentry kind=\"con\" path=\"{}{}\"/>",
-            TOMCAT_PREFIX, target_runtime_name
-        ));
-    }
 
     let mut added_jars_count = 0usize;
     if sync_web_lib_jars {
@@ -2165,6 +2167,22 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         }
     }
     let should_run = |key: &str| target_key.map(|t| t == key).unwrap_or(true);
+    let configures_java = before.project_name.to_lowercase().contains("portal") && before.portal_files.iter().enumerate().any(|(index, file)|
+        should_run(&format!("portal_{}", index)) && file.found && file.path.as_ref().map(|path| path.to_lowercase().ends_with(".java")).unwrap_or(false));
+    let java_source = if configures_java {
+        let value = req.java_source_host.as_deref().unwrap_or("").trim();
+        let value = value.strip_prefix("http://").or_else(|| value.strip_prefix("https://")).unwrap_or(value);
+        if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+            || tauri::Url::parse(&format!("http://{}", value)).is_err() {
+            return Err("Enter the source IP/hostname, optionally followed by :port, for portal Java URL replacement.".to_string());
+        }
+        Some(value.to_string())
+    } else { None };
+    let java_domain = if configures_java {
+        let root = tomcat_root.as_deref().ok_or("Select Apache Tomcat before configuring portal Java URLs.")?;
+        crate::modules::tomcat_manager::inspect_tomcat_config(Some(root), None).configured_url.ok_or("Tomcat URL is unavailable.")?
+    } else { portal_domain.clone() };
+
 
     #[cfg(not(test))]
     let _ = crate::modules::settings::save_web_defaults(
@@ -2303,6 +2321,15 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         }
     }
 
+    // Keep an existing deployed location resource aligned with the source configuration.
+    if should_run("propertie_location") || should_run("web_xml") {
+        let deployed = detect_web_dir(Path::new(&before.project_path)).join("WEB-INF/classes/propertie.location");
+        if deployed.is_file() && update_propertie_location_file(&deployed, &property_dir)? {
+            updated_files.push("WEB-INF/classes/propertie.location".to_string());
+            changes.push(format!("Deployed properties location -> {}", property_dir));
+        }
+    }
+
     // 6. .classpath
     if should_run("classpath_file") {
         if let Some(ref p) = before.classpath_file.path {
@@ -2337,7 +2364,9 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
                 let path = Path::new(path);
                 let bytes = fs::read(path).map_err(|e| e.to_string())?;
                 let (content, encoding) = detect_and_decode_text(&bytes);
-                let updated = configure_portal_text(path, &content, &portal_domain);
+                let updated = if path.extension().and_then(|ext| ext.to_str()) == Some("java") {
+                    configure_portal_text_with_source(path, &content, &java_domain, java_source.as_deref())
+                } else { configure_portal_text(path, &content, &portal_domain) };
                 if updated != content {
                     write_preserved_text(path, &updated, encoding)?;
                     updated_files.push(path.file_name().unwrap().to_string_lossy().into_owned());
@@ -2368,6 +2397,15 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
         }
     }
 
+    let mut compile_failed = false;
+    if configures_java {
+        let selected_files: Vec<_> = before.portal_files.iter().enumerate().filter(|(index, _)| should_run(&format!("portal_{}", index))).map(|(_, file)| file.clone()).collect();
+        match compile_portal_targets(Path::new(&before.project_path), &selected_files, tomcat_root.as_deref()) {
+            Ok(count) if count > 0 => { updated_files.push("Compiled Java classes".to_string()); changes.push(format!("Compiled {} class file(s) into WEB-INF/classes.", count)); }
+            Ok(_) => {}
+            Err(error) => { compile_failed = true; changes.push(format!("COMPILE ERROR: {}", error)); }
+        }
+    }
     let inspection = inspect_web_project(&before.project_path);
     let scope = match target_key {
         None => "All config".to_string(),
@@ -2394,7 +2432,7 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
     }
 
     Ok(WebAutoConfigResult {
-        success: true,
+        success: !compile_failed,
         updated_files,
         skipped_files,
         changes,
@@ -2403,7 +2441,11 @@ pub fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigRes
     })
 }
 
-fn configure_portal_text(path: &Path, content: &str, domain: &str) -> String {
+pub(crate) fn configure_portal_text(path: &Path, content: &str, domain: &str) -> String {
+    configure_portal_text_with_source(path, content, domain, None)
+}
+
+fn configure_portal_text_with_source(path: &Path, content: &str, domain: &str, source: Option<&str>) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if name == ".project" {
         if content.contains("org.eclipse.wst.jsdt.core.jsNature") { return content.to_string(); }
@@ -2423,34 +2465,223 @@ fn configure_portal_text(path: &Path, content: &str, domain: &str) -> String {
     }
     let authority = domain.trim().trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
     let authority = authority.replace('\\', "\\\\").replace('"', "\\\"");
-    let mut result = content.to_string();
-    // Retarget existing URL rewrites, including files configured on an earlier run.
-    for method in [".replaceAll(\"10.60.143.113:8080\",", ".replace(\"10.60.143.113:8080\","] {
+    // Protect comments, SQL construction and unrelated Java statements from URL rewrites.
+    let mut protected = Vec::new();
+    let mut block_comment = false;
+    let mut result = String::new();
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let comment = block_comment || trimmed.starts_with("//") || trimmed.starts_with("/*");
+        if trimmed.starts_with("/*") { block_comment = true; }
+        if block_comment && trimmed.contains("*/") { block_comment = false; }
+        let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        let url_statement = if name.eq_ignore_ascii_case("CreateUserAllUrlDao.java") {
+            ["Stringdomainurl=", "Stringurltx=", "domainurl=", "urltx="].iter().any(|prefix| compact.starts_with(prefix))
+        } else {
+            compact.contains(".setUrl(") && ["resultSet.getString(\"URL\")", "outputRowBean.getUrl()", "daoOutputMenuItemBean.getUrl()"].iter().any(|expr| compact.contains(expr))
+        };
+        if comment || !url_statement {
+            let marker = format!("\u{0}PORTAL_PROTECTED_{}\u{0}", protected.len());
+            result.push_str(&marker);
+            if line.ends_with('\n') { result.push('\n'); }
+            protected.push((marker, line.trim_end_matches('\n').to_string()));
+        } else { result.push_str(line); }
+    }
+    // Retarget URL rewrites only in the eligible statements kept above.
+    // Without user input (Tomcat URL save), preserve each existing source host.
+    for method in [".replaceAll(", ".replace("] {
         let mut offset = 0;
-        while let Some(start) = result[offset..].find(method) {
-            let start = offset + start;
+        while let Some(relative) = result[offset..].find(method) {
+            let start = offset + relative;
             let tail = start + method.len();
-            let Some(quote) = result[tail..].find('"').map(|i| tail + i) else { break; };
-            let Some(end) = result[quote + 1..].find('"').map(|i| quote + 1 + i) else { break; };
-            let replacement = format!(".replace(\"10.60.143.113:8080\", \"{}\"", authority);
-            result.replace_range(start..end + 1, &replacement);
-            offset = start + replacement.len();
+            let Some(first) = result[tail..].find('"').map(|i| tail + i) else { break; };
+            let Some(first_end) = result[first + 1..].find('"').map(|i| first + 1 + i) else { break; };
+            let Some(second) = result[first_end + 1..].find('"').map(|i| first_end + 1 + i) else { break; };
+            let Some(second_end) = result[second + 1..].find('"').map(|i| second + 1 + i) else { break; };
+            let original_source = &result[first + 1..first_end];
+            // Do not touch unrelated String replacements such as slash cleanup.
+            if result[tail..first].trim().is_empty() && result[first_end + 1..second].trim() == ","
+                && !original_source.is_empty() && original_source.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) {
+                let replacement = format!(".replace(\"{}\", \"{}\"", source.unwrap_or(original_source), authority);
+                result.replace_range(start..second_end + 1, &replacement);
+                offset = start + replacement.len();
+            } else { offset = second_end + 1; }
         }
     }
+    if let Some(source) = source {
     for expr in ["resultSet.getString( \"URL\" )", "outputRowBean.getUrl()", "daoOutputMenuItemBean.getUrl()"] {
-        let wrapped = format!("({0} == null ? null : {0}.replace(\"10.60.143.113:8080\", \"{1}\"))", expr, authority);
-        // Only transform the original setter expression, making repeat runs stable.
-        result = result.replace(&format!("setUrl( {} );", expr), &format!("setUrl( {} );", wrapped));
-        result = result.replace(&format!("setUrl({});", expr), &format!("setUrl({});", wrapped));
+        let wrapped = format!("({0} == null ? null : {0}.replace(\"{2}\", \"{1}\"))", expr, authority, source);
+        // Match the original setter argument regardless of spaces around its parentheses.
+        let canonical: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut offset = 0;
+        while let Some(relative) = result[offset..].find("setUrl") {
+            let start = offset + relative + "setUrl".len();
+            let tail = &result[start..];
+            let whitespace = tail.len() - tail.trim_start().len();
+            let open = start + whitespace;
+            if !result[open..].starts_with('(') { offset = start; continue; }
+            let mut depth = 1;
+            let mut close = None;
+            for (index, ch) in result[open + 1..].char_indices() {
+                if ch == '(' { depth += 1; }
+                if ch == ')' { depth -= 1; }
+                if depth == 0 { close = Some(open + 1 + index); break; }
+            }
+            let Some(close) = close else { break; };
+            let argument: String = result[open + 1..close].chars().filter(|c| !c.is_whitespace()).collect();
+            if argument == canonical {
+                result.replace_range(open + 1..close, &wrapped);
+                offset = open + 1 + wrapped.len();
+            } else { offset = close + 1; }
+        }
     }
     for var in ["domainurl", "urltx"] {
         let source = if var == "domainurl" { "hmp" } else { "m" };
         let original = format!("String {}=(String){}.get(\"DOMAIN_URL_TX\");", var, source);
-        if !result.contains(&format!("{} = {} == null", var, var)) {
-            result = result.replace(&original, &format!("{}\n\t\t\t\t\t{} = {} == null ? null : {}.replace(\"10.60.143.113:8080\", \"{}\");", original, var, var, var, authority));
+        if !result.lines().any(|line| { let line = line.trim(); line.starts_with(&format!("{} =", var)) || line.starts_with(&format!("{}=", var)) }) {
+            result = result.replace(&original, &format!("{}\n\t\t\t\t\t{} = {} == null ? null : {}.replace(\"{}\", \"{}\");", original, var, var, var, source, authority));
         }
     }
+    }
+    for (marker, original) in protected { result = result.replace(&marker, &original); }
     result
+}
+
+/// Recompile every selected portal Java target on each Config action.
+/// Use UTF-8 staging so mixed MS932/UTF-8 sources are never rewritten just to compile them.
+fn compile_portal_targets(base: &Path, files: &[WebConfigFileStatus], tomcat_root: Option<&str>) -> Result<usize, String> {
+    let pending: Vec<_> = inspect_portal_java_runtime(base, files).into_iter().collect();
+    if pending.is_empty() { return Ok(0); }
+    let source_root = base.join("src/main/java");
+    let output_root = base.join("WebContent/WEB-INF/classes");
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+    let staging = std::env::temp_dir().join(format!("web-helper-javac-{}-{}", std::process::id(), unique));
+    let sources = staging.join("src");
+    let classes = staging.join("classes");
+    let result = (|| -> Result<usize, String> {
+        fs::create_dir_all(&sources).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&classes).map_err(|e| e.to_string())?;
+        fn stage_java(from: &Path, to: &Path) -> Result<(), String> {
+            fs::create_dir_all(to).map_err(|e| e.to_string())?;
+            for item in fs::read_dir(from).map_err(|e| e.to_string())? {
+                let item = item.map_err(|e| e.to_string())?;
+                let kind = item.file_type().map_err(|e| e.to_string())?;
+                if kind.is_dir() { stage_java(&item.path(), &to.join(item.file_name()))?; }
+                else if kind.is_file() && item.path().extension().and_then(|ext| ext.to_str()) == Some("java") {
+                    let bytes = fs::read(item.path()).map_err(|e| e.to_string())?;
+                    let (text, _) = detect_and_decode_text(&bytes);
+                    fs::write(to.join(item.file_name()), text.trim_start_matches('\u{feff}').as_bytes()).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
+        stage_java(&source_root, &sources)?;
+        let mut classpath = vec![output_root.to_string_lossy().into_owned(), base.join("WebContent/WEB-INF/lib/*").to_string_lossy().into_owned()];
+        if let Some(root) = tomcat_root { classpath.push(Path::new(root).join("lib/*").to_string_lossy().into_owned()); }
+        // Include additional existing library entries configured by Eclipse.
+        if let Ok(bytes) = fs::read(base.join(".classpath")) {
+            let (text, _) = detect_and_decode_text(&bytes);
+            for tag in text.split('<').filter(|tag| tag.contains("kind=\"lib\"")) {
+                if let Some(value) = tag.split("path=\"").nth(1).and_then(|value| value.split('"').next()) {
+                    let path = PathBuf::from(value);
+                    let path = if path.is_absolute() { path } else { base.join(path) };
+                    if path.exists() { classpath.push(path.to_string_lossy().into_owned()); }
+                }
+            }
+        }
+        let settings = load_settings();
+        let home = settings.java_home.or_else(|| std::env::var("JAVA_HOME").ok());
+        let javac = home.map(|home| PathBuf::from(home).join("bin/javac.exe")).unwrap_or_else(|| PathBuf::from("javac"));
+        let mut command = Command::new(javac);
+        command.current_dir(base).args(["-encoding", "UTF-8", "-proc:none", "-implicit:class", "-classpath"])
+            .arg(classpath.join(if cfg!(windows) { ";" } else { ":" }))
+            .arg("-sourcepath").arg(&sources).arg("-d").arg(&classes);
+        for item in &pending {
+            let relative = Path::new(&item.source_path).strip_prefix(&source_root).map_err(|e| e.to_string())?;
+            command.arg(sources.join(relative));
+        }
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let output = command.output().map_err(|e| format!("Cannot run javac. Select a JDK with a compiler in Java settings: {}", e))?;
+        if !output.status.success() {
+            let (stderr, _) = detect_and_decode_text(&output.stderr);
+            let (stdout, _) = detect_and_decode_text(&output.stdout);
+            return Err(format!("javac failed ({}):\n{}\n{}", output.status, stderr, stdout).chars().take(16000).collect());
+        }
+        // Verify all requested outputs before publishing any compiled files.
+        for item in &pending {
+            let relative = Path::new(&item.source_path).strip_prefix(&source_root).map_err(|e| e.to_string())?;
+            if !classes.join(relative).with_extension("class").is_file() { return Err(format!("javac did not produce the expected class for {}", item.source_path)); }
+        }
+        fn publish(from: &Path, to: &Path) -> Result<usize, String> {
+            fs::create_dir_all(to).map_err(|e| e.to_string())?;
+            let mut count = 0;
+            for item in fs::read_dir(from).map_err(|e| e.to_string())? {
+                let item = item.map_err(|e| e.to_string())?;
+                if item.file_type().map_err(|e| e.to_string())?.is_dir() { count += publish(&item.path(), &to.join(item.file_name()))?; }
+                else if item.path().extension().and_then(|ext| ext.to_str()) == Some("class") {
+                    fs::copy(item.path(), to.join(item.file_name())).map_err(|e| e.to_string())?;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        }
+        publish(&classes, &output_root)
+    })();
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+fn inspect_properties_runtime(base: &Path, expected: &str, configured: Option<&str>, tomcat: Option<&str>) -> Vec<RuntimeConfigCheck> {
+    let mut checks = Vec::new();
+    let expected_path = Path::new(expected);
+    let configured_path = configured.map(PathBuf::from);
+    checks.push(RuntimeConfigCheck { key: "web_xml".into(), label: "Properties directory exists".into(), ok: configured_path.as_ref().map(|p| p.is_dir()).unwrap_or(false), detail: configured.unwrap_or("property-dir is missing").to_string() });
+    // This job definition is required by shiire; other projects are checked when they supply it.
+    let job = "stclibJob_p.properties";
+    if base.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains("shiire") || expected_path.join(job).is_file() {
+        let file = configured_path.as_ref().map(|p| p.join(job));
+        checks.push(RuntimeConfigCheck { key: "web_xml".into(), label: format!("Required file: {}", job), ok: file.as_ref().map(|p| p.is_file()).unwrap_or(false), detail: file.map(|p| format_display_windows_path(&p)).unwrap_or_else(|| "property-dir is missing".into()) });
+    }
+    let deployed_location = detect_web_dir(base).join("WEB-INF/classes/propertie.location");
+    if deployed_location.is_file() {
+        let (needs_fix, _, detail) = check_propertie_location_needs_fix(&deployed_location, expected);
+        checks.push(RuntimeConfigCheck { key: "web_xml".into(), label: "Deployed propertie.location".into(), ok: !needs_fix, detail: format!("{}: {}", deployed_location.display(), detail) });
+    }
+    if let Some(root) = tomcat {
+        let info = crate::modules::tomcat_manager::inspect_tomcat_config(Some(root), Some(&base.to_string_lossy()));
+        for context in info.contexts.iter().filter(|context| context.matches_project) {
+            if let Some(doc_base) = &context.doc_base {
+                let directory = PathBuf::from(doc_base);
+                let directory = if directory.is_absolute() { directory } else { Path::new(root).join(&info.app_base).join(directory) };
+                if directory.is_dir() {
+                    let xml = directory.join("WEB-INF/web.xml");
+                    let value = extract_web_xml_property_dir(&xml);
+                    let ok = value.as_deref().map(|value| normalize_slash_trim(value).eq_ignore_ascii_case(&normalize_slash_trim(expected))).unwrap_or(false);
+                    checks.push(RuntimeConfigCheck { key: "web_xml".into(), label: format!("Tomcat context {} property-dir", context.path), ok, detail: format!("{} → {}", xml.display(), value.unwrap_or_else(|| "Missing property-dir".into())) });
+                }
+            }
+        }
+    }
+    checks
+}
+
+fn inspect_portal_java_runtime(base: &Path, files: &[WebConfigFileStatus]) -> Vec<PortalJavaRuntimeCheck> {
+    let source_root = base.join("src/main/java");
+    let output_root = base.join("WebContent/WEB-INF/classes");
+    files.iter().filter_map(|file| {
+        let source = Path::new(file.path.as_deref()?);
+        if source.extension()?.to_str()? != "java" { return None; }
+        let relative = source.strip_prefix(&source_root).ok()?;
+        let class = output_root.join(relative).with_extension("class");
+        let source_time = fs::metadata(source).and_then(|m| m.modified()).ok();
+        let class_time = fs::metadata(&class).and_then(|m| m.modified()).ok();
+        let ok = match (source_time, class_time) { (Some(source), Some(compiled)) => compiled >= source, _ => false };
+        let detail = if !class.is_file() { "Compiled class is missing from the deployed WEB-INF/classes. Build is required; Auto Config only edits source." }
+            else if !ok { "Compiled class is older than source or its timestamp cannot be checked. Rebuild and redeploy before testing." }
+            else { "Compiled class exists and is not older than source. Application startup still needs runtime verification." };
+        Some(PortalJavaRuntimeCheck { source_path: file.path.clone()?, class_path: format_display_windows_path(&class), ok, detail: detail.to_string() })
+    }).collect()
 }
 
 fn inspect_portal_files(base: &Path, domain: &str) -> Vec<WebConfigFileStatus> {
@@ -2462,7 +2693,7 @@ fn inspect_portal_files(base: &Path, domain: &str) -> Vec<WebConfigFileStatus> {
         let found = path.is_file();
         let needs_fix = fs::read(&path).map(|bytes| {
             let (text, _) = detect_and_decode_text(&bytes);
-            configure_portal_text(&path, &text, domain) != text
+            configure_portal_text_with_source(&path, &text, domain, if text.contains(".replace(") || text.contains(".replaceAll(") { None } else { Some("source-required") }) != text
         }).unwrap_or(false);
         WebConfigFileStatus { found, path: found.then(|| display.clone()), expected_path: display, needs_fix, status: if !found { "MISSING" } else if needs_fix { "NEEDS FIX" } else { "OK" }.to_string(), detail: "Portal configuration".to_string() }
     }).collect()
@@ -2472,10 +2703,44 @@ fn inspect_portal_files(base: &Path, domain: &str) -> Vec<WebConfigFileStatus> {
 mod portal_config_tests {
     use super::*;
     #[test]
+    fn user_source_and_tomcat_target_are_independent() {
+        let path = Path::new("PortalmainAction.java");
+        let original = "formRowBean.setUrl( outputRowBean.getUrl());";
+        let first = configure_portal_text_with_source(path, original, "http://172.16.0.150:8080", Some("192.168.1.20:8090"));
+        assert!(first.contains(".replace(\"192.168.1.20:8090\", \"172.16.0.150:8080\")"));
+        let second = configure_portal_text_with_source(path, &first, "http://localhost:8085", Some("10.1.2.3:9000"));
+        assert!(second.contains(".replace(\"10.1.2.3:9000\", \"localhost:8085\")"));
+        assert!(!second.contains("192.168.1.20"));
+        assert_eq!(configure_portal_text_with_source(path, &second, "http://localhost:8085", Some("10.1.2.3:9000")), second);
+        let retarget = configure_portal_text(path, &second, "http://localhost:9090");
+        assert!(retarget.contains(".replace(\"10.1.2.3:9000\", \"localhost:9090\")"));
+        assert_eq!(configure_portal_text(path, original, "http://localhost:9090"), original);
+    }
+
+    #[test]
+    fn portal_main_replaces_menu_url_with_configured_authority() {
+        let path = Path::new("PortalmainAction.java");
+        let updated = configure_portal_text_with_source(path, "formRowBean.setUrl( outputRowBean.getUrl());", "http://172.16.0.150:8080", Some("10.60.143.113:8080"));
+        assert_eq!(updated, "formRowBean.setUrl((outputRowBean.getUrl() == null ? null : outputRowBean.getUrl().replace(\"10.60.143.113:8080\", \"172.16.0.150:8080\")));");
+        assert_eq!(configure_portal_text(path, &updated, "http://172.16.0.150:8080"), updated);
+    }
+
+    #[test]
+    fn portal_setter_spacing_and_non_menu_urls() {
+        let source = "formRowBean.setUrl( outputRowBean.getUrl());\nformRowBean.setUrl(outputRowBean.getUrl() );\ndummyAuthBean.setUrl( ru.getPropertie(iEntries.next().toString()) );";
+        let updated = configure_portal_text_with_source(Path::new("PortalmainAction.java"), source, "http://172.16.0.196:8085", Some("10.60.143.113:8080"));
+        assert_eq!(updated.matches(".replace(").count(), 2);
+        assert!(updated.contains("dummyAuthBean.setUrl( ru.getPropertie(iEntries.next().toString()) );"));
+        assert_eq!(configure_portal_text(Path::new("PortalmainAction.java"), &updated, "http://172.16.0.196:8085"), updated);
+        let dummy = "in.setUrl(\"http://128.62.10.62:8090/systemA/16_A.html\");";
+        assert_eq!(configure_portal_text(Path::new("CreateUserAllUrlDao.java"), dummy, "http://172.16.0.196:8085"), dummy);
+    }
+
+    #[test]
     fn portal_urls_are_null_safe_idempotent_and_retargetable() {
         let path = Path::new("FunctionGroupDao.java");
         let original = "rowBean.setUrl( resultSet.getString( \"URL\" ) );";
-        let first = configure_portal_text(path, original, "http://localhost:8085");
+        let first = configure_portal_text_with_source(path, original, "http://localhost:8085", Some("10.60.143.113:8080"));
         assert!(first.contains("== null ? null"));
         assert!(first.contains(".replace(\"10.60.143.113:8080\", \"localhost:8085\")"));
         assert_eq!(configure_portal_text(path, &first, "http://localhost:8085"), first);

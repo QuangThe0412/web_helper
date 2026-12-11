@@ -1,54 +1,24 @@
-export function configurationLines(path, content) {
-  const name = (path || '').split(/[\\/]/).pop().toLowerCase();
-  const lines = content.split('\n');
-  const marked = [];
-  let propertyDir = false;
-  let xmlComment = false;
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    const trimmed = line.trim();
-    if (trimmed.startsWith('<!--')) xmlComment = true;
-    if (xmlComment) { if (trimmed.includes('-->')) xmlComment = false; continue; }
-    if (!trimmed || /^(#|!|\/\/)/.test(trimmed)) continue;
-    let match = false;
-    switch (name) {
-      case 'database.properties':
-        match = /^(driver|url|user|pswd|password|database_name|initarray|maxarray)\s*[,=:]/i.test(trimmed);
-        break;
-      case 'ssoclient.properties':
-      case 'ssoclien.properties':
-        match = /^Portal(ContextPath|Domain)\s*[,=:]/i.test(trimmed);
-        break;
-      case 'ssoserver.properties':
-        match = /^(SsoServerUrl|PortalContextPath|ContextPath)\s*[,=:]/i.test(trimmed);
-        break;
-      case 'stcliblog4j.properties':
-        match = /^log4j\.appender\..*\.File\s*[=:]/i.test(trimmed);
-        break;
-      case 'propertie.location':
-        match = true;
-        break;
-      case 'web.xml':
-        if (/<param-name>\s*property-dir\s*<\/param-name>/i.test(line)) propertyDir = true;
-        match = propertyDir && /<param-(name|value)>/i.test(line);
-        if (propertyDir && /<\/param-value>/i.test(line)) propertyDir = false;
-        break;
-      case '.classpath':
-        match = /runtimeTarget|j2ee\.internal\.(web|module)\.container|WEB-INF[\\/]lib|<\/classpath>/i.test(line);
-        break;
-      case '.project':
-        match = /<\/?natures>|jsNature/.test(line);
-        break;
-      case 'functiongroupdao.java':
-      case 'bizmenuaction.java':
-      case 'portalmainaction.java':
-      case 'createuserallurldao.java':
-        match = /\.setUrl\s*\(|DOMAIN_URL_TX|(?:domainurl|urltx)\s*=.*\.replace|\.replace(?:All)?\s*\(/.test(line);
-        break;
+import { configurationLines } from './config-lines.js';
+import { configurationChecks } from './config-status.js';
+export { configurationLines } from './config-lines.js';
+
+export function configurationLineStates(tab, content) {
+  const checks = configurationChecks(tab.inspection, tab.activePreviewKey, content);
+  const states = new Map();
+  for (const check of checks) {
+    for (const line of check.lines || []) {
+      // One incorrect value makes the entire line a warning (e.g. JDBC host + database).
+      states.set(line, (states.get(line) ?? true) && check.ok);
     }
-    if (match) marked.push(index);
   }
-  return marked;
+  const name = (tab.previewFilePath || '').split(/[\\/]/).pop().toLowerCase();
+  for (const line of configurationLines(tab.previewFilePath, content)) {
+    if (name === '.classpath' && /runtimeTarget/.test(content.split('\n')[line])) { states.set(line, false); continue; }
+    if (states.has(line)) continue;
+    if (name === '.project' || name === '.classpath') states.set(line, checks.length > 0 && checks.every(check => check.ok));
+    else if (/^ssoclie|^ssoserver/.test(name) && /ContextPath\s*[,=:]/i.test(content.split('\n')[line])) states.set(line, false);
+  }
+  return states;
 }
 
 export function renderEditorHighlights(tab) {
@@ -61,11 +31,11 @@ export function renderEditorHighlights(tab) {
   const lineHeight = parseFloat(style.lineHeight);
   const padding = parseFloat(style.paddingTop);
   const fragment = document.createDocumentFragment();
-  for (const index of configurationLines(tab.previewFilePath, editor.value)) {
+  for (const [index, ok] of configurationLineStates(tab, editor.value)) {
     const top = padding + index * lineHeight - editor.scrollTop;
     if (top + lineHeight < 0 || top > editor.clientHeight) continue;
     const highlight = document.createElement('div');
-    highlight.className = 'editor-line-highlight';
+    highlight.className = 'editor-line-highlight ' + (ok ? 'is-ok' : 'needs-attention');
     highlight.style.top = top + 'px';
     highlight.style.height = lineHeight + 'px';
     highlight.style.width = editor.clientWidth + 'px';

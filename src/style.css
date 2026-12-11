@@ -1546,3 +1546,41 @@ body {
 
 .db-quick-input { width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 5px; }
 #modal-db .modal-bottom-bar { gap: 6px; flex-wrap: wrap; }
+
+/* Mode uses the same column and height as the project Path input. */
+.project-path-row,
+.build-control-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 78px 68px minmax(0, 1fr);
+  column-gap: 12px;
+}
+.build-control-row > .row-label { width: auto; }
+.build-control-row .select-run-mode { grid-column: 2; width: 100%; min-width: 0; height: 22px; box-sizing: border-box; }
+.build-control-row > .toolbar-spacer { display: none; }
+.build-control-row > .prod-ant-controls,
+.build-control-row > .toolbar-action-group { grid-column: 3 / -1; justify-self: end; flex-wrap: wrap; }
+#left-config-pane .cfg-section[hidden] { display: none; }
+
+.editor-line-highlight.is-ok { background: #d7f2d4; box-shadow: inset 3px 0 #38883b; }
+.editor-line-highlight.needs-attention { background: #fff0ad; box-shadow: inset 3px 0 #d49b00; }
+
+#portal-config-files { display: contents; }
+#left-config-pane .cfg-section { margin: 0; padding: 8px; flex: 0 0 auto; }
+#left-config-pane .cfg-section-header { margin: 0; min-height: 24px; gap: 8px; }
+.mode-select-wrap { grid-column: 2; position: relative; width: 33.333%; min-width: 100px; }
+.build-control-row .mode-select-wrap .select-run-mode { width: 100%; appearance: none; background-image: none; padding-right: 22px; }
+.mode-select-arrow { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; font-size: 9px; }
+
+.config-check-row[role="button"] { cursor: pointer; }
+.config-check-row[role="button"]:hover { background: #e6edf6; }
+.config-check-row[role="button"]:focus-visible { outline: 2px solid #245c9c; outline-offset: -2px; }
+
+.port-forward-form { display: grid; grid-template-columns: 112px minmax(120px, 1fr); gap: 8px 12px; align-items: center; }
+.port-forward-help { grid-column: 1 / -1; color: #444; padding-bottom: 4px; }
+.port-forward-form input { width: 100%; box-sizing: border-box; }
+.port-forward-form button { grid-column: 2; justify-self: start; }
+
+.preview-text-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 5px 8px; flex: 0 0 auto; border-top: 1px solid #aaa; font-size: 11px; }
+.preview-text-toolbar select { min-width: 125px; height: 24px; }
+.preview-text-toolbar span { color: #444; }
+#code-editor-textarea, #diff-content { font-family: var(--preview-font, "MS Gothic", "Yu Gothic", Meiryo, monospace); }

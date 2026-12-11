@@ -17,7 +17,8 @@ export async function resetConfigFile(tab, key) {
   if (!file?.path) throw new Error('File is unavailable.');
   const content = originalContent(tab, file.path);
   if (content === undefined) throw new Error('The original content is unavailable in this session.');
-  await invoke('save_text_file', { path: file.path, content });
+  await invoke('reset_config_file', { path: file.path, fallback: content });
+  await invoke('clean_config_classes', { projectPath: tab.projectPath, sourcePath: file.path });
 }
 
 function configEntries(inspection = {}) {
@@ -35,9 +36,8 @@ export async function resetAllConfigFiles(tab) {
     if (content === undefined) { result.unavailable.push(file.path); continue; }
     try {
       const current = await invoke('read_text_file', { path: file.path });
-      if (current === content) { result.unchanged.push(file.path); continue; }
       await resetConfigFile(tab, key);
-      result.restored.push(file.path);
+      (current === content ? result.unchanged : result.restored).push(file.path);
     } catch (error) { result.failed.push({ path: file.path, error: String(error) }); }
   }
   return result;
@@ -52,12 +52,11 @@ export async function captureConfigBaselines(tab, targetKey) {
   const paths = [...new Set(files.filter(file => file?.found && file?.path).map(file => file.path))];
   await Promise.all(paths.map(async path => {
     const key = fileKey(path);
-    if (tab.configBaselines.has(key)) return;
     try {
-      const content = await invoke('read_text_file', { path });
-      if (!tab.configBaselines.has(key)) tab.configBaselines.set(key, content);
+      const content = await invoke('original_config_file', { path });
+      tab.configBaselines.set(key, content);
     } catch (error) {
-      console.error('Cannot capture pre-config content', path, error);
+      throw new Error('Cannot capture original content for ' + path + ': ' + String(error));
     }
   }));
 }
@@ -100,13 +99,30 @@ export function diffLines(before, after) {
   return result;
 }
 
-export function openFileDiff(tab) {
+export async function openFileDiff(tab) {
   if (!tab?.previewEditable || !tab.previewFilePath) return;
-  const before = originalContent(tab, tab.previewFilePath) ?? tab.previewOriginalContent ?? '';
-  const current = tab.previewDraftContent ?? '';
+  const path = tab.previewFilePath;
+  const before = originalContent(tab, path);
+  const draft = tab.previewDirty ? tab.previewDraftContent : null;
+  let current;
+  try { current = draft ?? await invoke('read_text_file', { path }); }
+  catch (error) {
+    document.getElementById('modal-file-diff').style.display = 'flex';
+    document.getElementById('diff-path').textContent = path;
+    document.getElementById('diff-content').replaceChildren();
+    document.getElementById('diff-status').textContent = 'Cannot read current file: ' + String(error);
+    return;
+  }
+  if (before === undefined) {
+    document.getElementById('modal-file-diff').style.display = 'flex';
+    document.getElementById('diff-path').textContent = path;
+    document.getElementById('diff-content').replaceChildren();
+    document.getElementById('diff-status').textContent = 'Original content is unavailable. Changes made before this session cannot be compared.';
+    return;
+  }
   const lines = diffLines(before, current);
   document.getElementById('modal-file-diff').style.display = 'flex';
-  document.getElementById('diff-path').textContent = tab.previewFilePath;
+  document.getElementById('diff-path').textContent = path;
   document.getElementById('diff-status').textContent = lines.length ? '+ Added lines / - Removed lines' : 'No changes.';
   const output = document.getElementById('diff-content');
   output.replaceChildren();

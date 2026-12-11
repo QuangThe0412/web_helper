@@ -437,11 +437,9 @@ async fn save_text_file(path: String, content: String) -> Result<String, String>
     };
 
     let encoded = modules::encoding::encode_text(&content, target_enc)
-        .or_else(|_| {
-            modules::encoding::encode_text(&content, modules::encoding::TextEncoding::Utf8)
-        })
         .map_err(|e| format!("Failed to encode '{}': {}", clean, e))?;
 
+    modules::config_backup::capture(p)?;
     std::fs::write(p, encoded).map_err(|e| format!("Failed to save '{}': {}", clean, e))?;
     Ok(clean)
 }
@@ -588,6 +586,8 @@ pub fn run() {
             get_tomcat_cmd_state,
             clear_tomcat_cmd_logs,
             get_local_machine_ip,
+            detect_tomcat_machine_ip,
+            save_tomcat_url,
             preview_public_ip,
             apply_public_ip,
             open_firewall_port,
@@ -596,6 +596,9 @@ pub fn run() {
             remove_port_forward,
             open_url_in_browser,
             read_text_file,
+            modules::config_backup::original_config_file,
+            modules::config_backup::reset_config_file,
+            modules::config_backup::clean_config_classes,
             save_text_file,
             read_log_file,
             open_file_in_text_editor,
@@ -657,4 +660,13 @@ async fn set_ant_env_quick(ant_path: String) -> Result<modules::environment::Sys
 async fn set_java_env_quick(java_path: String) -> Result<modules::environment::SystemEnvironmentInfo, String> {
     tauri::async_runtime::spawn_blocking(move || modules::environment::set_java_environment_quick(&java_path))
         .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn detect_tomcat_machine_ip() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(modules::tomcat_manager::detect_tomcat_machine_ip).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn save_tomcat_url(tomcat_path: String, project_path: Option<String>, target_url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || modules::tomcat_manager::save_tomcat_url(&tomcat_path, project_path.as_deref(), &target_url)).await.map_err(|e| e.to_string())?
 }

@@ -12,3 +12,5 @@ mod tests;
 pub mod environment;
 pub mod jdk_manager;
 pub mod ant_manager;
+
+pub mod config_backup;

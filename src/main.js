@@ -1,4 +1,6 @@
-import { configStatusEntries, renderConfigChecklist, configResultMessage, setupConfigChecklist } from './config-status.js';
+import { setupPreviewFont } from './preview-font.js';
+import { needsPortalJavaPrompt, requestPortalJavaSource, setupPortalJavaModal, closePortalJavaModal } from './portal-java-modal.js';
+import { configurationFileState, configStatusEntries, renderConfigChecklist, configResultMessage, setupConfigChecklist } from './config-status.js';
 import { renderEditorHighlights, setupEditorHighlights } from './editor-highlights.js';
 import { openFileDiff, setupDiffModal, captureConfigBaselines, rememberOriginalContent, originalContent, resetConfigFile, resetAllConfigFiles } from './file-diff.js';
 import { setupEnvironmentModals } from './environment-modals.js';
@@ -27,6 +29,9 @@ let historyListCache = [];
 let globalJavaInfo = null;
 let globalAntInfo = null;
 let lastTomcatInspection = null;
+let selectedTomcatPath = null;
+let tomcatUrlDirty = false;
+let tomcatSavedTab = null;
 let cmdPanelVisible = false;
 let tomcatRunningState = { running: false, pid: null, url: null, tomcat_path: null };
 let cmdLogLines = [];
@@ -291,6 +296,7 @@ async function resetConfiguration(key) {
     await loadPreviewFileForTab(tab, key);
     appendTabLog(tab, 'Reset file to its original content: ' + key);
   } catch (error) {
+    await inspectWebProjectForTab(tab, tab.projectPath);
     showAlert('Reset', escapeHtml(String(error)), '[X]');
   } finally {
     tab.configAction = false;
@@ -320,27 +326,27 @@ function renderFilePathRows(tab) {
       '<button type="button" class="win95-btn btn-xs btn-cfg-single" data-config-key="' + key + '" title="Config ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Config</button>' +
       '<button type="button" class="win95-btn btn-xs btn-cfg-reset" data-config-key="' + key + '" title="Restore the original file content from this session">Reset</button>' +
       '<span class="badge ' + getFileBadgeClass(file) + '">' + escapeHtml(file.status) + '</span></div></div>' +
-      '<p class="cfg-file-path text-mono">' + escapeHtml(file.path || file.expected_path) + '</p></div>';
+      '</div>';
   }).join('');
   const serverIndex = portalFiles.findIndex(file => file.found && /[\\/]ssoserver\.properties$/i.test(file.path || file.expected_path));
   if (serverIndex >= 0) {
     const serverCard = portalPanel.querySelector('[data-preview-key="portal_' + serverIndex + '"]');
     document.querySelector('[data-preview-key="ssoclient_properties"]').after(serverCard);
   }
+  const proplocSection = document.querySelector('#left-config-pane [data-preview-key="propertie_location"]');
+  proplocSection.hidden = !!tab?.inspection && !tab.inspection.propertie_location?.found;
+  let visibleIndex = 0;
   document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key]').forEach(section => {
-    const key = section.dataset.previewKey;
-    if (key.startsWith('portal_')) return;
-    const file = tab?.inspection?.[key];
-    let path = section.querySelector('.cfg-file-path');
-    if (!path) {
-      path = document.createElement('p');
-      path.className = 'cfg-file-path text-mono';
-      section.appendChild(path);
-    }
+    if (section.hidden) return;
+    const index = visibleIndex++;
+
+    section.querySelectorAll('.cfg-file-path').forEach(path => path.remove());
     section.tabIndex = 0;
-    path.textContent = file?.path || file?.expected_path || 'Select a project.';
+    const label = section.querySelector('.cfg-section-header > span');
+    const entry = configStatusEntries(tab?.inspection).find(item => item.key === section.dataset.previewKey);
+    if (label) label.textContent = (index + 1) + '. ' + (entry?.name || label.textContent.replace(/^\d+\.\s*/, ''));
   });
-  document.getElementById('config-settings-title').textContent = 'Auto Config Settings (' + document.querySelectorAll('#left-config-pane .cfg-section').length + ' Files)';
+  document.getElementById('config-settings-title').textContent = 'Auto Config Settings (' + visibleIndex + ' Files)';
   const insp = (tab && tab.inspection) || null;
   const mapping = [
     ['db', insp ? insp.database_properties : null, 'database.properties'],
@@ -398,20 +404,31 @@ function getFileBadgeClass(st) {
   return st.needs_fix ? 'badge-yellow' : 'badge-green';
 }
 
+async function refreshConfigurationContents(tab) {
+  const inspection = tab.inspection;
+  const contents = await Promise.all(configStatusEntries(inspection).filter(entry => entry.file?.found && entry.file.path).map(async entry => {
+    try {
+      const content = await invoke('read_text_file', { path: entry.file.path });
+      const original = await invoke('original_config_file', { path: entry.file.path });
+      tab.configBaselines ||= new Map();
+      tab.configBaselines.set(entry.file.path.replace(/\\/g, '/').toLowerCase(), original);
+      return [entry.key, content];
+    }
+    catch { return [entry.key, undefined]; }
+  }));
+  if (tab.inspection === inspection) tab.configContents = Object.fromEntries(contents);
+}
+
+function renderConfigurationBadges(tab) {
+  document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key]').forEach(section => {
+    const state = configurationFileState(tab, section.dataset.previewKey);
+    setStatusBadge(section.querySelector('.badge'), state.text, state.color);
+  });
+}
+
 function renderDatabaseConfigStatusBadge(tab) {
-  const badgeEl = document.getElementById('cfg-status-db');
-  if (!badgeEl) return;
-  const insp = (tab && tab.inspection) || null;
-  if (!insp || !insp.is_valid_directory) {
-    setStatusBadge(badgeEl, 'N/A', 'badge-gray');
-    return;
-  }
-  const dbSt = insp.database_properties;
-  if (tab && tab.dbConnStatus === 'ok' && !dbSt.needs_fix) {
-    setStatusBadge(badgeEl, 'CONNECTED', 'badge-green');
-    return;
-  }
-  setStatusBadge(badgeEl, dbSt.status, getFileBadgeClass(dbSt));
+  renderConfigurationBadges(tab);
+  if (tab?.activePreviewKey === 'database_properties') renderConfigChecklist(tab.inspection, tab.activePreviewKey, tab.previewDraftContent, tab);
 }
 
 function renderAutoConfigInputs(tab) {
@@ -462,9 +479,7 @@ function renderAutoConfigInputs(tab) {
   if (proplocPath) {
     proplocPath.value = (insp.expected_properties_dir || '').replace(/\//g, '\\');
   }
-  if (tomcatRoot && insp.detected_tomcat_path) {
-    tomcatRoot.value = insp.detected_tomcat_path;
-  }
+  if (tomcatRoot) tomcatRoot.value = selectedTomcatPath || insp.detected_tomcat_path || '';
   if (tomcatRuntime) {
     tomcatRuntime.value = insp.derived_tomcat_runtime || 'Apache Tomcat v11.0';
   }
@@ -603,11 +618,7 @@ function renderFooterUI(tab) {
     }
   }
 
-  const tcPath =
-    (insp && insp.detected_tomcat_path) ||
-    (document.getElementById('input-tomcat-root') &&
-      document.getElementById('input-tomcat-root').value.trim()) ||
-    '';
+  const tcPath = getCurrentTomcatPathForAction() || '';
   if (tomcatVal) {
     if (!tcPath) {
       tomcatVal.textContent = 'Not found';
@@ -726,6 +737,8 @@ async function loadPreviewFileForTab(tab, key) {
     const content = await invoke('read_text_file', { path: st.path });
     rememberOriginalContent(tab, st.path, content);
     updateResetButtons(tab);
+    tab.configContents ||= {};
+    tab.configContents[tab.activePreviewKey] = content;
     tab.previewOriginalContent = content;
     tab.previewDraftContent = content;
     tab.previewContent = content;
@@ -742,7 +755,8 @@ async function loadPreviewFileForTab(tab, key) {
 }
 
 function updateSaveReloadButtonsState(tab) {
-  renderConfigChecklist(tab?.inspection, tab?.activePreviewKey);
+  renderConfigChecklist(tab?.inspection, tab?.activePreviewKey, tab?.previewDraftContent, tab);
+  renderConfigurationBadges(tab);
   renderEditorHighlights(tab);
   const titleEl = document.getElementById('preview-pane-title');
   const saveBtn = document.getElementById('btn-save-active-file');
@@ -872,6 +886,8 @@ async function saveActivePreviewFile() {
         invoke('inspect_database_config', { projectPath: tab.projectPath }).catch(() => null),
       ]);
       tab.inspection = inspection;
+    await refreshConfigurationContents(tab);
+    if (inspection?.is_valid_directory) await captureConfigBaselines(tab, null);
       tab.dbInfo = dbInfo;
       syncUIToActiveTab();
       if (savedKey === 'database_properties') {
@@ -1044,6 +1060,13 @@ async function inspectWebProjectForTab(tab, rawPath) {
   tab.projectPath = rawPath;
   tab.projectPathKey = normalizeProjectKeyLocal(rawPath);
   tab.footerStatus = 'Inspecting...';
+  tab.checkingConfig = true;
+  tab.configContents = {};
+  tab.previewDirty = false;
+  tab.dbConnSeq = (tab.dbConnSeq || 0) + 1;
+  tab.dbConnStatus = 'idle';
+  tab.dbConnMessage = '';
+  if (tab.id === activeTabId) renderConfigurationBadges(tab);
   renderTabsBar();
   if (tab.id === activeTabId) renderFooterUI(tab);
 
@@ -1055,10 +1078,13 @@ async function inspectWebProjectForTab(tab, rawPath) {
     if (tab.requestSeq !== seq) return;
 
     tab.inspection = inspection;
+    await refreshConfigurationContents(tab);
+    if (tab.requestSeq !== seq) return;
     if (inspection && inspection.project_path) {
       tab.projectPath = inspection.project_path;
       tab.projectPathKey = normalizeProjectKeyLocal(inspection.project_path);
     }
+    tab.checkingConfig = false;
     tab.dbInfo = dbInfo;
     tab.dbConnStatus = 'idle';
     tab.dbConnMessage = '';
@@ -1076,7 +1102,7 @@ async function inspectWebProjectForTab(tab, rawPath) {
     void detectJavaForTab(tab);
     if (inspection && inspection.is_valid_directory) {
       if (dbInfo && dbInfo.found && dbInfo.effective_server) {
-        void autoTestDatabaseForTab(tab);
+        await autoTestDatabaseForTab(tab);
       } else {
         tab.dbConnStatus = 'failed';
         tab.dbConnMessage =
@@ -1086,6 +1112,8 @@ async function inspectWebProjectForTab(tab, rawPath) {
       }
     }
   } catch (err) {
+    if (tab.requestSeq !== seq) return;
+    tab.checkingConfig = false;
     tab.footerStatus = 'Error';
     appendTabLog(tab, `Inspection failed: ${err}`);
     if (tab.id === activeTabId) {
@@ -1187,9 +1215,12 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
   const origText = btn ? btn.textContent : '';
   document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   try {
+    const javaSource = needsPortalJavaPrompt(tab, targetKey)
+      ? await requestPortalJavaSource(tab, getCurrentTomcatPathForAction()) : null;
+    if (needsPortalJavaPrompt(tab, targetKey) && javaSource === null) return;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = isSingle ? '...' : 'Applying...';
+      btn.textContent = isSingle ? 'Config / Compile...' : 'Config / Compile...';
     }
     const req = {
       project_path: tab.projectPath,
@@ -1199,13 +1230,14 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
       db_password: (document.getElementById('input-db-password')?.value || '').trim() || null,
       portal_context_path: (document.getElementById('input-sso-context')?.value || '').trim() || null,
       portal_domain: (document.getElementById('input-sso-domain')?.value || '').trim() || null,
-      tomcat_root: (document.getElementById('input-tomcat-root')?.value || '').trim() || null,
+      tomcat_root: getCurrentTomcatPathForAction(),
       tomcat_runtime_name: (document.getElementById('input-tomcat-runtime')?.value || '').trim() || null,
       log_dir: (document.getElementById('input-log-dir')?.value || '').trim() || null,
       property_dir: (document.getElementById('input-webxml-property-dir')?.value || '').trim() || null,
       propertie_location_dir: (document.getElementById('input-proploc-path')?.value || '').trim() || null,
       sync_web_lib_jars: !!document.getElementById('chk-sync-web-libs')?.checked,
       target_key: targetKey || null,
+      java_source_host: javaSource,
     };
 
     await captureConfigBaselines(tab, targetKey);
@@ -1224,6 +1256,7 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
       await inspectAntProjectForTab(tab);
     }
     tab.inspection = res.inspection;
+    await refreshConfigurationContents(tab);
     tab.footerStatus = `${isSingle ? 'Config' : 'Auto Config'} Complete (${formatCurrentTime()})`;
     appendTabLog(tab, combinedMsg);
 
@@ -1243,7 +1276,7 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
     }
     if (shouldRefreshDb) {
       if (dbInfo && dbInfo.found && dbInfo.effective_server) {
-        void autoTestDatabaseForTab(tab);
+        await autoTestDatabaseForTab(tab);
       } else {
         tab.dbConnStatus = 'failed';
         tab.dbConnMessage =
@@ -1254,15 +1287,15 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
     }
 
     const remaining = configStatusEntries(res.inspection).filter(entry =>
-      (!isSingle || entry.key === targetKey) && (!entry.file?.found || entry.file.needs_fix));
+      (!isSingle || entry.key === targetKey) && ['MISSING', 'NEEDS FIX', 'ERROR'].includes(configurationFileState(tab, entry.key).text));
     if (remaining.length) {
       tab.footerStatus = 'Configuration needs attention: ' + remaining.length + ' file(s)';
       combinedMsg += '\n\nStill needs attention:\n' + remaining.map(entry => entry.name + ': ' + (entry.file?.detail || 'File missing')).join('\n');
     }
     showAlert(
-      remaining.length ? 'Configuration Needs Attention' : isSingle ? 'Config Complete' : 'Web Auto Config Complete',
+      remaining.length || res.success === false ? 'Configuration Needs Attention' : isSingle ? 'Config Complete' : 'Web Auto Config Complete',
       escapeHtml(combinedMsg).replace(/\n/g, '<br>'),
-      remaining.length ? '[!]' : '[OK]'
+      remaining.length || res.success === false ? '[!]' : '[OK]'
     );
   } catch (err) {
     appendTabLog(tab, `Auto Config Error: ${err}`);
@@ -1299,6 +1332,7 @@ async function saveDatabaseModal(testAfterSave) {
       db_host: host, db_name: database, db_user: user, db_password: password,
     } });
     tab.inspection = saved.inspection;
+    await refreshConfigurationContents(tab);
     tab.dbInfo = await invoke('inspect_database_config', { projectPath: tab.projectPath });
     tab.dbConnSeq = (tab.dbConnSeq || 0) + 1;
     tab.dbConnStatus = 'idle';
@@ -1307,13 +1341,11 @@ async function saveDatabaseModal(testAfterSave) {
       syncUIToActiveTab();
       if (tab.activePreviewKey === 'database_properties') await loadPreviewFileForTab(tab, 'database_properties');
     }
-    if (testAfterSave) {
-      result.textContent = 'Saved. Testing connection...';
-      await autoTestDatabaseForTab(tab);
-    }
+    result.textContent = 'Saved. Testing connection...';
+    await autoTestDatabaseForTab(tab);
     if (tab.id === activeTabId) {
       renderDatabaseModal(tab.dbInfo, tab);
-      if (!testAfterSave) { result.style.display = 'block'; result.textContent = 'Saved database.properties.'; }
+      if (!testAfterSave && tab.dbConnStatus === 'ok') { result.style.display = 'block'; result.textContent = 'Saved database.properties. Connection OK.'; }
     }
   } catch (error) {
     result.style.display = 'block';
@@ -1440,6 +1472,8 @@ function renderTomcatModal(info) {
     openUsersBtn.dataset.filePath = (info && info.tomcat_users_path) || '';
   }
 
+  document.getElementById('tomcat-url-auto').disabled = !isValid;
+  document.getElementById('tomcat-url-save').disabled = !isValid;
   if (!isValid) {
     if (emptyBox) emptyBox.style.display = 'flex';
     if (detailsWrap) detailsWrap.style.display = 'none';
@@ -1473,8 +1507,8 @@ function renderTomcatModal(info) {
   }
   if (urlEl) {
     const connList = (info.connectors || []).map((c) => `${c.url} (${c.protocol})`).join(' | ');
-    urlEl.textContent = info.configured_url || 'No HTTP/HTTPS connector found in server.xml';
-    urlEl.title = connList || urlEl.textContent;
+    if (!tomcatUrlDirty) urlEl.value = info.configured_url || '';
+    urlEl.title = connList || urlEl.value;
   }
 
   const updateAdminLink = (el, url, fallbackLabel) => {
@@ -1573,12 +1607,7 @@ function renderTomcatModal(info) {
 
 async function refreshTomcatModal(explicitTomcatPath = null, allowAutoActivate = false) {
   const tab = getActiveTab();
-  const tcPath =
-    explicitTomcatPath ||
-    (document.getElementById('input-tomcat-root') &&
-      document.getElementById('input-tomcat-root').value.trim()) ||
-    (tab && tab.inspection && tab.inspection.detected_tomcat_path) ||
-    null;
+  const tcPath = selectedTomcatPath || explicitTomcatPath || getCurrentTomcatPathForAction();
 
   try {
     let info = await invoke('inspect_tomcat_config', {
@@ -1616,21 +1645,16 @@ async function refreshTomcatModal(explicitTomcatPath = null, allowAutoActivate =
 }
 
 async function openTomcatModal() {
+  tomcatUrlDirty = false;
+  document.getElementById('tomcat-url-save-status').textContent = '';
   hideTomcatContextEditor();
   const modal = document.getElementById('modal-tomcat');
   if (modal) modal.style.display = 'flex';
-  await refreshTomcatModal(null, true);
+  await refreshTomcatModal(null, false);
 }
 
 function getCurrentTomcatPathForAction() {
-  const tab = getActiveTab();
-  return (
-    (document.getElementById('input-tomcat-root') &&
-      document.getElementById('input-tomcat-root').value.trim()) ||
-    (tab && tab.inspection && tab.inspection.detected_tomcat_path) ||
-    (lastTomcatInspection && lastTomcatInspection.tomcat_path) ||
-    null
-  );
+  return selectedTomcatPath || getActiveTab()?.inspection?.detected_tomcat_path || null;
 }
 
 function setCmdPanelVisible(visible) {
@@ -1682,6 +1706,7 @@ function appendCmdLogLine(line) {
 function updateTomcatCmdUI(status) {
   if (!status) return;
   tomcatRunningState = {
+    state: status.state || (status.running ? 'pending' : 'stopped'),
     running: !!status.running,
     pid: status.pid || null,
     url: status.url || null,
@@ -1693,7 +1718,10 @@ function updateTomcatCmdUI(status) {
   }
 
   const running = tomcatRunningState.running;
-  setStatusBadge(document.getElementById('tc-links-status'), running ? 'RUNNING' : 'STOPPED', running ? 'badge-green' : 'badge-gray');
+  const state = tomcatRunningState.state;
+  const label = state === 'running' ? 'RUNNING' : state === 'error' ? 'ERROR' : state === 'stopped' ? 'STOPPED' : 'PENDING';
+  const color = state === 'running' ? 'badge-green' : ['pending', 'stopping'].includes(state) ? 'badge-yellow' : 'badge-red';
+  setStatusBadge(document.getElementById('tc-links-status'), label, color);
   document.getElementById('footer-links-btn').hidden = false;
   const badge = document.getElementById('cmd-status-badge');
   const hint = document.getElementById('cmd-url-hint');
@@ -1704,8 +1732,8 @@ function updateTomcatCmdUI(status) {
   if (badge) {
     setStatusBadge(
       badge,
-      running ? `RUNNING (PID ${tomcatRunningState.pid || '?'})` : 'STOPPED',
-      running ? 'badge-green' : 'badge-gray'
+      label + (running ? ' (PID ' + (tomcatRunningState.pid || '?') + ')' : ''),
+      color
     );
   }
   if (hint) {
@@ -1861,15 +1889,16 @@ async function handleRunAntBuild() {
 }
 
 function buildProjectLaunchUrls(baseUrlOverride = null) {
-  const inspection = getActiveTab()?.inspection;
-  const tomcatBase = (baseUrlOverride || lastTomcatInspection?.configured_url || tomcatRunningState.url || 'http://localhost:8080').replace(/\/+$/, '');
+  const tomcatBase = (lastTomcatInspection?.configured_url || baseUrlOverride || tomcatRunningState.url || 'http://localhost:8080').replace(/\/+$/, '');
   const links = [];
-  const rawContext = inspection?.current_portal_context_path?.trim();
-  if (rawContext) {
-    const context = '/' + rawContext.replace(/^\/+|\/+$/g, '');
-    const base = (inspection.current_portal_domain || tomcatBase).replace(/\/+$/, '');
-    const endpoint = /portal/i.test(inspection.project_name) ? 'portalMain.do' : 'testSubSystemMenu.do';
-    links.push({ label: inspection.project_name, url: base + (context === '/' ? '' : context) + '/' + endpoint });
+  const seen = new Set();
+  for (const context of lastTomcatInspection?.contexts || []) {
+    const path = '/' + String(context.path || '').replace(/^\/+|\/+$/g, '');
+    if (['/', '/docs', '/examples', '/manager', '/host-manager'].includes(path.toLowerCase()) || seen.has(path)) continue;
+    seen.add(path);
+    const portal = /portal/i.test(path + ' ' + (context.doc_base || ''));
+    const endpoint = portal ? 'portalMain.do' : 'testSubSystemMenu.do';
+    links.push({ label: path, url: tomcatBase + (path === '/' ? '' : path) + '/' + endpoint });
   }
   links.push({ label: 'Tomcat Manager', url: tomcatBase + '/manager/html' });
   return links;
@@ -1889,10 +1918,10 @@ async function openTomcatReadyModal(baseUrlOverride = null) {
   }
   try {
     lastTomcatInspection = await invoke('inspect_tomcat_config', {
-      tomcatPath: tomcatRunningState.tomcat_path || getCurrentTomcatPathForAction() || null,
+      tomcatPath: getCurrentTomcatPathForAction(),
       projectPath: null,
     });
-  } catch (error) { console.error('Tomcat link inspection failed', error); }
+  } catch (error) { lastTomcatInspection = null; document.getElementById('tc-ready-subtitle').textContent = 'Cannot load Tomcat contexts: ' + String(error); return; }
 
   const modal = document.getElementById('modal-tomcat-ready');
   const listEl = document.getElementById('tc-ready-links-list');
@@ -1901,7 +1930,7 @@ async function openTomcatReadyModal(baseUrlOverride = null) {
 
   const links = buildProjectLaunchUrls(baseUrlOverride);
   if (subEl) {
-    subEl.textContent = getActiveTab()?.inspection?.current_portal_context_path ? 'Open the current project or Tomcat Manager.' : 'PortalContextPath is missing in ssoclient.properties. Only Tomcat Manager is available.';
+    subEl.textContent = 'Tomcat: ' + (lastTomcatInspection?.tomcat_path || '(unavailable)') + ' — ' + (links.length - 1) + ' configured context(s). Check LOG for deployment errors.';
   }
   listEl.innerHTML = links
     .map(
@@ -1937,9 +1966,10 @@ async function handleRunTomcat(fromModal = false) {
       status = await invoke('stop_tomcat');
     } else {
       setCmdPanelVisible(true);
+      updateTomcatCmdUI({ ...tomcatRunningState, state: 'pending' });
       status = await invoke('run_tomcat', { tomcatPath: tcPath || null });
     }
-    updateTomcatCmdUI(status);
+    updateTomcatCmdUI(await invoke('get_tomcat_cmd_state'));
 
     const msg = (status && status.message) || (wasRunning ? 'Tomcat stopped.' : 'Tomcat started.');
     if (tab) {
@@ -1957,6 +1987,7 @@ async function handleRunTomcat(fromModal = false) {
     }
   } catch (err) {
     setCmdPanelVisible(true);
+    updateTomcatCmdUI({ ...tomcatRunningState, state: 'error' });
     if (tab) appendTabLog(tab, `Tomcat CMD Error: ${err}`);
     showAlert('Tomcat Error', escapeHtml(String(err)), '[X]');
   } finally {
@@ -1966,33 +1997,36 @@ async function handleRunTomcat(fromModal = false) {
   }
 }
 
+let publicIpTomcatEndpoint = null;
+let publicIpLoading = false;
+function updatePortForwardLink() {
+  const port = Number(document.getElementById('pubip-pf-listen-port').value);
+  const valid = Number.isInteger(port) && port >= 1 && port <= 65535;
+  const link = document.getElementById('pubip-pf-external-link');
+  const endpoint = publicIpTomcatEndpoint;
+  const url = endpoint && valid ? endpoint.protocol + '//' + endpoint.hostname + ':' + port : '';
+  link.textContent = url || (endpoint ? 'Nhập cổng nhận hợp lệ (1–65535)' : 'Chưa có thông tin Tomcat');
+  link.dataset.url = url;
+  link.setAttribute('aria-disabled', String(!url || publicIpLoading));
+  document.getElementById('modal-btn-add-pf').disabled = publicIpLoading || !url || port === Number(endpoint?.port);
+}
+
 function renderPublicIpModalPreview(preview) {
   if (!preview) return;
+  publicIpTomcatEndpoint = null;
+  if (preview.tomcat_found && preview.tomcat_old_url) {
+    try {
+      const url = new URL(preview.tomcat_old_url);
+      publicIpTomcatEndpoint = { protocol: url.protocol, hostname: url.hostname, port: Number(preview.http_port) || Number(url.port) || (url.protocol === 'https:' ? 443 : 80) };
+    } catch { /* Keep forwarding unavailable until a valid Tomcat URL is configured. */ }
+  }
+  const targetIp = document.getElementById('pubip-pf-target-ip');
+  targetIp.value = publicIpTomcatEndpoint?.hostname || '';
+  targetIp.disabled = true;
 
   const chipsWrap = document.getElementById('modal-pubip-chips');
   if (chipsWrap) {
-    const ifaces = preview.interfaces || [];
-    if (ifaces.length > 0) {
-      chipsWrap.innerHTML = ifaces
-        .map((iface) => {
-          const primCls = iface.is_primary ? ' is-primary' : '';
-          const virtCls = iface.is_virtual ? ' is-virtual' : '';
-          const openCls = iface.port_reachable ? ' is-open' : '';
-          const prefix = iface.is_virtual ? '[Virtual] ' : '';
-          const openSuffix = iface.port_reachable ? ' [OPEN]' : '';
-          const label =
-            iface.ip === 'localhost'
-              ? `localhost${openSuffix}`
-              : `${prefix}${iface.interface_name}: ${iface.ip}${openSuffix}`;
-          return `<span class="pubip-ip-tag text-mono${primCls}${virtCls}${openCls}" title="${escapeHtml(iface.interface_name)} (${escapeHtml(iface.ip)})">${escapeHtml(label)}</span>`;
-        })
-        .join('');
-    } else {
-      const ips = preview.available_ips || [];
-      chipsWrap.innerHTML = ips
-        .map((ip) => `<span class="pubip-ip-tag text-mono">${escapeHtml(ip)}</span>`)
-        .join('');
-    }
+    chipsWrap.textContent = preview.tomcat_found ? (preview.tomcat_old_url || preview.tomcat_old_host || '-') : 'Tomcat not configured';
   }
 
   const ps = preview.port_status || {};
@@ -2063,9 +2097,11 @@ function renderPublicIpModalPreview(preview) {
   if (pfListenIn && !pfListenIn.value) {
     pfListenIn.value = String(portNum);
   }
-  if (pfTargetPortIn && !pfTargetPortIn.value) {
-    pfTargetPortIn.value = String(Number(preview.http_port) || portNum);
+  if (pfTargetPortIn) {
+    pfTargetPortIn.value = publicIpTomcatEndpoint ? String(publicIpTomcatEndpoint.port) : '';
+    pfTargetPortIn.disabled = true;
   }
+  updatePortForwardLink();
 
   const pfList = ps.port_forwards || [];
   if (pfBody) {
@@ -2083,6 +2119,7 @@ function renderPublicIpModalPreview(preview) {
 }
 
 function setPublicIpModalLoading(isLoading, text = '') {
+  publicIpLoading = isLoading;
   const bar = document.getElementById('modal-pubip-loading');
   const txt = document.getElementById('modal-pubip-loading-text');
   const fwPortIn = document.getElementById('pubip-fw-port');
@@ -2097,9 +2134,9 @@ function setPublicIpModalLoading(isLoading, text = '') {
   if (fwPortIn) fwPortIn.disabled = !!isLoading;
   if (openPortBtn) openPortBtn.disabled = !!isLoading;
   if (pfListenIn) pfListenIn.disabled = !!isLoading;
-  if (pfTargetIpIn) pfTargetIpIn.disabled = !!isLoading;
-  if (pfTargetPortIn) pfTargetPortIn.disabled = !!isLoading;
-  if (addPfBtn) addPfBtn.disabled = !!isLoading;
+  if (pfTargetIpIn) pfTargetIpIn.disabled = true;
+  if (pfTargetPortIn) pfTargetPortIn.disabled = true;
+  updatePortForwardLink();
   document
     .querySelectorAll('#modal-pubip-pf-body .btn-del-pf')
     .forEach((b) => {
@@ -2112,6 +2149,9 @@ async function openPublicIpModal(resetResult = true) {
   const tcPath = getCurrentTomcatPathForAction();
   const modal = document.getElementById('modal-public-ip');
   const resultEl = document.getElementById('modal-pubip-result');
+  publicIpTomcatEndpoint = null;
+  document.getElementById('pubip-pf-target-ip').value = '';
+  document.getElementById('pubip-pf-target-port').value = '';
   if (resetResult && resultEl) {
     resultEl.style.display = 'none';
     resultEl.textContent = '';
@@ -2284,6 +2324,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
+  document.getElementById('pubip-pf-listen-port').addEventListener('input', updatePortForwardLink);
+  document.getElementById('pubip-pf-external-link').addEventListener('click', async event => {
+    event.preventDefault();
+    const url = event.currentTarget.dataset.url;
+    if (url && !publicIpLoading) await invoke('open_url_in_browser', { url }).catch(error => showAlert('Open Link', escapeHtml(String(error)), '[X]'));
+  });
   document.getElementById('pubip-fw-port').addEventListener('change', () => {
     const port = Number(document.getElementById('pubip-fw-port')?.value || 0);
     if (port >= 1 && port <= 65535) {
@@ -2315,10 +2361,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
   document.getElementById('modal-btn-add-pf').addEventListener('click', () => {
     const listenPort = Number(document.getElementById('pubip-pf-listen-port')?.value || 0);
-    const connectAddress = (document.getElementById('pubip-pf-target-ip')?.value || '127.0.0.1').trim();
-    const connectPort = Number(document.getElementById('pubip-pf-target-port')?.value || 0);
-    if (!listenPort || !connectPort) {
-      showAlert('Port Forward', 'Please enter valid Public and Local ports (1-65535).', '[!]');
+    const connectAddress = publicIpTomcatEndpoint?.hostname || '';
+    const connectPort = Number(publicIpTomcatEndpoint?.port || 0);
+    if (!connectAddress || !Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535 || !connectPort || listenPort === connectPort) {
+      showAlert('Port Forward', 'Chọn cổng nhận hợp lệ (1–65535) khác cổng Tomcat; IP và cổng đích lấy từ Apache Tomcat.', '[!]');
       return;
     }
     void runNetworkHelperAction(
@@ -2444,20 +2490,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     const folder = await invoke('pick_folder');
     if (!folder) return;
     const clean = String(folder).trim().replace(/\\/g, '/').replace(/\/+$/, '');
-    document.getElementById('input-tomcat-root').value = clean;
+
     const m = clean.toLowerCase().match(/tomcat[^\d]*(\d+)(?:\.(\d+))?/);
-    const derivedRuntime = m
+    const derivedRuntime = getActiveTab()?.inspection?.current_tomcat_runtime || (m
       ? `Apache Tomcat v${m[1]}.${m[2] || '0'}`
-      : (document.getElementById('input-tomcat-runtime')?.value || 'Apache Tomcat v11.0').trim();
+      : (document.getElementById('input-tomcat-runtime')?.value || 'Apache Tomcat v11.0').trim());
     document.getElementById('input-tomcat-runtime').value = derivedRuntime;
     const tab = getActiveTab();
-    if (tab && tab.inspection) {
-      tab.inspection.detected_tomcat_path = clean;
-    }
     await invoke('save_web_defaults', {
       tomcatRoot: clean,
       tomcatRuntimeName: derivedRuntime,
-    }).catch(() => { });
+    });
+    selectedTomcatPath = clean;
+    document.getElementById('input-tomcat-root').value = clean;
+    lastTomcatInspection = null;
+    for (const projectTab of projectTabs) {
+      if (projectTab.id !== tab?.id) projectTab.inspection = null;
+      else if (projectTab.inspection) projectTab.inspection.detected_tomcat_path = clean;
+    }
     renderFooterUI(tab);
     if (tab && tab.projectPath) {
       await inspectWebProjectForTab(tab, tab.projectPath);
@@ -2475,10 +2525,53 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Tomcat Modal handlers
+  const refreshAfterTomcatSave = async () => {
+    const savedTab = tomcatSavedTab;
+    tomcatSavedTab = null;
+    if (savedTab?.projectPath) await inspectWebProjectForTab(savedTab, savedTab.projectPath);
+  };
   const closeTomcatModal = () => {
     hideTomcatContextEditor();
     document.getElementById('modal-tomcat').style.display = 'none';
+    void refreshAfterTomcatSave();
   };
+  document.getElementById('tomcat-url-close').addEventListener('click', closeTomcatModal);
+  document.getElementById('modal-tomcat-url').addEventListener('input', () => {
+    tomcatUrlDirty = true;
+    document.getElementById('tomcat-url-save-status').textContent = 'Unsaved URL changes.';
+  });
+  document.getElementById('tomcat-url-auto').addEventListener('click', async () => {
+    const status = document.getElementById('tomcat-url-save-status');
+    try {
+      const ip = await invoke('detect_tomcat_machine_ip');
+      const input = document.getElementById('modal-tomcat-url');
+      const draft = new URL(input.value || lastTomcatInspection?.configured_url || 'http://localhost:8080');
+      draft.hostname = ip;
+      input.value = draft.origin;
+      tomcatUrlDirty = true;
+      status.textContent = 'Draft URL updated to ' + draft.origin + '. Click Save to write changes.';
+    } catch (error) { status.textContent = String(error); }
+  });
+  document.getElementById('tomcat-url-save').addEventListener('click', async () => {
+    const tab = getActiveTab();
+    const status = document.getElementById('tomcat-url-save-status');
+    const input = document.getElementById('modal-tomcat-url');
+    const path = getCurrentTomcatPathForAction();
+    if (!path) { status.textContent = 'Select a Tomcat directory.'; return; }
+    if (tab?.configAction) return;
+    if (tab) tab.configAction = true;
+    status.textContent = 'Saving Tomcat URL and project IP configuration...';
+    try {
+      if (tab?.inspection) await captureConfigBaselines(tab, null);
+      const message = await invoke('save_tomcat_url', { tomcatPath: path, projectPath: tab?.projectPath || null, targetUrl: input.value.trim() });
+      tomcatUrlDirty = false;
+      tomcatSavedTab = tab;
+      await refreshTomcatModal(path, false);
+      status.textContent = message;
+      if (document.getElementById('modal-tomcat').style.display === 'none') await refreshAfterTomcatSave();
+    } catch (error) { status.textContent = String(error); }
+    finally { if (tab) tab.configAction = false; }
+  });
   document.getElementById('btn-close-modal-tomcat').addEventListener('click', closeTomcatModal);
   document.getElementById('modal-btn-pick-tomcat-empty').addEventListener('click', () => {
     void pickTomcatFolder(true);
@@ -2565,14 +2658,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   });
   document.getElementById('modal-btn-activate-tc-users').addEventListener('click', async () => {
-    if (!lastTomcatInspection || !lastTomcatInspection.tomcat_path) return;
+    const path = getCurrentTomcatPathForAction();
+    if (!path) return;
     try {
       const msg = await invoke('activate_tomcat_users', {
-        tomcatPath: lastTomcatInspection.tomcat_path,
+        tomcatPath: path,
       });
       const tab = getActiveTab();
       if (tab) appendTabLog(tab, msg);
-      await refreshTomcatModal(lastTomcatInspection.tomcat_path, false);
+      await refreshTomcatModal(path, false);
     } catch (err) {
       showAlert('Activate Users/Roles Error', escapeHtml(String(err)), '[X]');
     }
@@ -2650,6 +2744,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
   setupEditorHighlights(getActiveTab);
+  setupPreviewFont(() => renderEditorHighlights(getActiveTab()));
   // Inline File Editor events & direct Save
   const codeEditor = document.getElementById('code-editor-textarea');
   if (codeEditor) {
@@ -2669,6 +2764,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
 
   setupDiffModal();
+  setupPortalJavaModal();
   setupConfigChecklist();
   document.getElementById('btn-view-diff').addEventListener('click', () => { void openFileDiff(getActiveTab()); });
   document.getElementById('btn-save-active-file').addEventListener('click', () => {
@@ -2739,9 +2835,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   // ESC closes any open modal
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (closePortalJavaModal()) return;
     const alertModal = document.getElementById('alert-modal');
     if (alertModal && alertModal.style.display !== 'none') {
       closeAlert();
+      return;
+    }
+    if (document.getElementById('modal-tomcat').style.display !== 'none') {
+      closeTomcatModal();
       return;
     }
     document.querySelectorAll('.win95-modal-backdrop').forEach((m) => {
@@ -2756,6 +2857,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   void detectAntForTab(getActiveTab());
   try {
     const settings = await invoke('get_settings');
+    selectedTomcatPath = settings?.tomcat_root || null;
     historyListCache = (settings && settings.history) || [];
     const savedTabs = (settings && settings.open_tabs) || [];
     if (savedTabs.length > 0) {
