@@ -2677,9 +2677,7 @@ fn configure_portal_text_with_source(
             block_comment = false;
         }
         let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-        let url_statement = if name.eq_ignore_ascii_case("CreateUserAllUrlDao.java")
-            || content.contains("DOMAIN_URL_TX")
-        {
+        let url_statement = if name.eq_ignore_ascii_case("CreateUserAllUrlDao.java") {
             ["Stringdomainurl=", "Stringurltx=", "domainurl=", "urltx="]
                 .iter()
                 .any(|prefix| compact.starts_with(prefix))
@@ -3523,5 +3521,21 @@ mod portal_config_tests {
         assert!(retarget.contains(".replace(\"10.60.143.113:8080\", \"localhost:9090\")"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn function_group_dao_rewrites_url_even_when_sql_mentions_domain_url_tx() {
+        let path = Path::new("FunctionGroupDao.java");
+        let original = "String sql = \"SELECT DOMAIN_URL_TX AS URL FROM R_PORTAL_SUBSYSTEM\";\n\t\t\t/* set URL */\n\t\t\trowBean.setUrl( resultSet.getString( \"URL\" ) );\n";
+        let updated = configure_portal_text_with_source(
+            path,
+            original,
+            "http://172.16.0.196:8085",
+            Some("10.60.143.113:8080"),
+        );
+        assert!(updated.contains("SELECT DOMAIN_URL_TX AS URL"));
+        assert!(updated.contains(
+            "rowBean.setUrl((resultSet.getString( \"URL\" ) == null ? null : resultSet.getString( \"URL\" ).replace(\"10.60.143.113:8080\", \"172.16.0.196:8085\")));"
+        ));
     }
 }
