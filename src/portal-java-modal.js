@@ -27,15 +27,19 @@ export function sourceAuthority(value) {
   if (!parsed.hostname || parsed.port === '0') throw new Error('Invalid host or port.');
   return source;
 }
-export async function requestPortalJavaSource(tab, tomcatPath) {
+export async function requestPortalJavaSource(tab, tomcatPath, showAutoCompile = false) {
   const modal = document.getElementById('modal-portal-java');
   const input = document.getElementById('portal-java-source');
   const target = document.getElementById('portal-java-target');
+  const compileRow = document.getElementById('portal-java-auto-compile-row');
+  const compileChk = document.getElementById('portal-java-auto-compile');
   const status = document.getElementById('portal-java-error');
   const confirm = document.getElementById('portal-java-confirm');
   modal.style.display = 'flex';
   input.value = cachedPortalSource(tab);
   target.value = '';
+  if (compileRow) compileRow.style.display = showAutoCompile ? 'flex' : 'none';
+  if (compileChk) compileChk.checked = true;
   status.textContent = 'Reading Apache Tomcat URL...';
   confirm.disabled = true;
   return new Promise(resolve => {
@@ -55,7 +59,7 @@ export async function requestPortalJavaSource(tab, tomcatPath) {
         const source = sourceAuthority(input.value);
         if (!target.value) return;
         cachePortalSource(tab, source);
-        finish(source);
+        finish({ source, autoCompile: showAutoCompile && compileChk ? !!compileChk.checked : false });
       } catch (error) { status.textContent = String(error); input.focus(); }
     };
   });

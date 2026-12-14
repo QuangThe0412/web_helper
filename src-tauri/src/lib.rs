@@ -76,6 +76,19 @@ async fn run_web_auto_config(req: WebAutoConfigRequest) -> Result<WebAutoConfigR
 }
 
 #[tauri::command]
+async fn compile_portal_java_file(
+    project_path: String,
+    target_key: String,
+    tomcat_root: Option<String>,
+) -> Result<WebAutoConfigResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        modules::web_config::compile_portal_java_file(&project_path, &target_key, tomcat_root.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Compile Java task error: {}", e))?
+}
+
+#[tauri::command]
 async fn inspect_database_config(project_path: String) -> Result<DatabaseConfigInfo, String> {
     tauri::async_runtime::spawn_blocking(move || {
         modules::db_manager::inspect_database_config_web(&project_path)
@@ -559,6 +572,7 @@ pub fn run() {
             pick_folder,
             inspect_web_project,
             run_web_auto_config,
+            compile_portal_java_file,
             inspect_database_config,
             test_database_connection,
             detect_java_env,

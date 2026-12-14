@@ -1,6 +1,6 @@
 import { setupPreviewFont } from './preview-font.js';
 import { needsPortalJavaPrompt, requestPortalJavaSource, setupPortalJavaModal, closePortalJavaModal } from './portal-java-modal.js';
-import { configurationFileState, configStatusEntries, renderConfigChecklist, configResultMessage, setupConfigChecklist } from './config-status.js';
+import { configurationFileState, javaSourceConfigState, describeConfigStatus, configStatusEntries, renderConfigChecklist, configResultMessage, setupConfigChecklist } from './config-status.js';
 import { renderEditorHighlights, setupEditorHighlights } from './editor-highlights.js';
 import { openFileDiff, setupDiffModal, captureConfigBaselines, rememberOriginalContent, originalContent, resetConfigFile, resetAllConfigFiles } from './file-diff.js';
 import { setupEnvironmentModals } from './environment-modals.js';
@@ -8,18 +8,18 @@ import { invoke } from './modal-loading.js';
 import { listen } from '@tauri-apps/api/event';
 
 const configHelp = {
-  "database_properties": "Thiết lập kết nối cơ sở dữ liệu của project, gồm server, database, user và mật khẩu.",
-  "ssoclient_properties": "Thiết lập PortalDomain để ứng dụng kết nối SSO. Config giữ nguyên PortalContextPath. Chọn file để chỉnh nội dung trong editor bên phải.",
-  "stcliblog4j_properties": "Đưa đường dẫn các file log về thư mục log được chọn cho project.",
-  "web_xml": "Thiết lập property-dir để ứng dụng đọc đúng thư mục properties trên máy hiện tại.",
-  "propertie_location": "Cập nhật vị trí thư mục properties mà thư viện ứng dụng sử dụng.",
-  "classpath_file": "Thiết lập Tomcat runtime và đồng bộ thư viện WEB-INF/lib vào Eclipse classpath.",
-  ".project": "Bổ sung JavaScript nature cho project portal trong Eclipse.",
-  "ssoserver.properties": "Cập nhật SsoServerUrl theo PortalDomain. Giữ cấu hình PDA hiện có.",
-  "FunctionGroupDao.java": "Đổi địa chỉ nguồn trong URL nhóm chức năng sang host và port của PortalDomain.",
-  "BizmenuAction.java": "Đổi địa chỉ nguồn trong các link menu nghiệp vụ sang host và port của PortalDomain.",
-  "PortalmainAction.java": "Đổi địa chỉ nguồn trong các link menu chính của portal sang host và port của PortalDomain.",
-  "CreateUserAllUrlDao.java": "Đồng bộ host và port trong DOMAIN_URL_TX để đối chiếu URL và quyền truy cập SSO."
+  "database_properties": "Thi?t l?p k?t n?i c? s? d? li?u c?a project, g?m server, database, user v? m?t kh?u.",
+  "ssoclient_properties": "Thi?t l?p PortalDomain ?? ?ng d?ng k?t n?i SSO. Config gi? nguy?n PortalContextPath. Ch?n file ?? ch?nh n?i dung trong editor b?n ph?i.",
+  "stcliblog4j_properties": "??a ???ng d?n c?c file log v? th? m?c log ???c ch?n cho project.",
+  "web_xml": "Thi?t l?p property-dir ?? ?ng d?ng ??c ??ng th? m?c properties tr?n m?y hi?n t?i.",
+  "propertie_location": "C?p nh?t v? tr? th? m?c properties m? th? vi?n ?ng d?ng s? d?ng.",
+  "classpath_file": "Thi?t l?p Tomcat runtime v? ??ng b? th? vi?n WEB-INF/lib v?o Eclipse classpath.",
+  ".project": "B? sung JavaScript nature cho project portal trong Eclipse.",
+  "ssoserver.properties": "C?p nh?t SsoServerUrl theo PortalDomain. Gi? c?u h?nh PDA hi?n c?.",
+  "FunctionGroupDao.java": "??i ??a ch? ngu?n trong URL nh?m ch?c n?ng sang host v? port c?a PortalDomain.",
+  "BizmenuAction.java": "??i ??a ch? ngu?n trong c?c link menu nghi?p v? sang host v? port c?a PortalDomain.",
+  "PortalmainAction.java": "??i ??a ch? ngu?n trong c?c link menu ch?nh c?a portal sang host v? port c?a PortalDomain.",
+  "CreateUserAllUrlDao.java": "??ng b? host v? port trong DOMAIN_URL_TX ?? ??i chi?u URL v? quy?n truy c?p SSO."
 };
 
 let projectTabs = [];
@@ -260,7 +260,7 @@ async function resetAllConfiguration() {
   if (!tab?.inspection?.is_valid_directory || tab.configAction) return;
   const previewKey = tab.activePreviewKey;
   tab.configAction = true;
-  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   const button = document.getElementById('btn-reset-all');
   button.textContent = 'Resetting...';
   try {
@@ -318,14 +318,24 @@ function renderFilePathRows(tab) {
   const portalPanel = document.getElementById('portal-config-files');
   const portalFiles = tab?.inspection?.portal_files || [];
   portalPanel.innerHTML = portalFiles.map((file, index) => {
-    const name = file.expected_path.split(/[\\/]/).pop();
+    const name = (file.path || file.expected_path).split(/[\\/]/).pop();
     const key = 'portal_' + index;
     if (name.toLowerCase() === 'ssoserver.properties' && !file.found) return '';
-    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(configHelp[name] || 'Cấu hình file portal theo PortalDomain hiện tại.') + '">' +
+    const isJava = name.toLowerCase().endsWith('.java');
+    const helpText = configHelp[name] || Object.entries(configHelp).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+    const compileBtn = isJava
+      ? '<button type="button" class="win95-btn btn-xs btn-cfg-compile" data-config-key="' + key + '" title="Compile ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Compile</button>'
+      : '';
+    const javaCfgBadge = isJava
+      ? '<span class="badge cfg-java-config-badge ' + (file.found ? (!file.needs_fix ? 'badge-green' : 'badge-yellow') : 'badge-gray') + '"' + (file.found ? '' : ' style="display:none;"') + '>' + (!file.needs_fix ? 'OK CONFIG' : 'NEED CONFIG') + '</span>'
+      : '';
+    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'C?u h?nh file portal theo PortalDomain hi?n t?i.') + '">' +
       '<div class="cfg-section-header"><span>' + escapeHtml(name) + '</span><div class="legend-actions">' +
       '<button type="button" class="win95-btn btn-xs btn-cfg-single" data-config-key="' + key + '" title="Config ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Config</button>' +
+      compileBtn +
       '<button type="button" class="win95-btn btn-xs btn-cfg-reset" data-config-key="' + key + '" title="Restore the original file content from this session">Reset</button>' +
-      '<span class="badge ' + getFileBadgeClass(file) + '">' + escapeHtml(file.status) + '</span></div></div>' +
+      javaCfgBadge +
+      '<span class="badge cfg-status-badge ' + getFileBadgeClass(file) + '">' + escapeHtml(file.status) + '</span></div></div>' +
       '</div>';
   }).join('');
   const serverIndex = portalFiles.findIndex(file => file.found && /[\\/]ssoserver\.properties$/i.test(file.path || file.expected_path));
@@ -421,8 +431,19 @@ async function refreshConfigurationContents(tab) {
 
 function renderConfigurationBadges(tab) {
   document.querySelectorAll('#left-config-pane .cfg-section[data-preview-key]').forEach(section => {
-    const state = configurationFileState(tab, section.dataset.previewKey);
-    setStatusBadge(section.querySelector('.badge'), state.text, state.color);
+    const key = section.dataset.previewKey;
+    const state = configurationFileState(tab, key);
+    setStatusBadge(section.querySelector('.cfg-status-badge') || section.querySelector('.badge:last-child'), state.text, state.color);
+    const javaCfgEl = section.querySelector('.cfg-java-config-badge');
+    if (javaCfgEl) {
+      const cfgState = javaSourceConfigState(tab, key);
+      if (cfgState) {
+        javaCfgEl.style.display = 'inline-block';
+        setStatusBadge(javaCfgEl, cfgState.text, cfgState.color);
+      } else {
+        javaCfgEl.style.display = 'none';
+      }
+    }
   });
 }
 
@@ -886,8 +907,8 @@ async function saveActivePreviewFile() {
         invoke('inspect_database_config', { projectPath: tab.projectPath }).catch(() => null),
       ]);
       tab.inspection = inspection;
-    await refreshConfigurationContents(tab);
-    if (inspection?.is_valid_directory) await captureConfigBaselines(tab, null);
+      await refreshConfigurationContents(tab);
+      if (inspection?.is_valid_directory) await captureConfigBaselines(tab, null);
       tab.dbInfo = dbInfo;
       syncUIToActiveTab();
       if (savedKey === 'database_properties') {
@@ -1213,14 +1234,15 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
   const isSingle = !!targetKey;
   const btn = triggerBtn || document.getElementById('btn-auto-config');
   const origText = btn ? btn.textContent : '';
-  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   try {
-    const javaSource = needsPortalJavaPrompt(tab, targetKey)
-      ? await requestPortalJavaSource(tab, getCurrentTomcatPathForAction()) : null;
-    if (needsPortalJavaPrompt(tab, targetKey) && javaSource === null) return;
+    const showAutoCompile = !targetKey;
+    const portalPrompt = needsPortalJavaPrompt(tab, targetKey)
+      ? await requestPortalJavaSource(tab, getCurrentTomcatPathForAction(), showAutoCompile) : null;
+    if (needsPortalJavaPrompt(tab, targetKey) && portalPrompt === null) return;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = isSingle ? 'Config / Compile...' : 'Config / Compile...';
+      btn.textContent = (!isSingle && portalPrompt?.autoCompile) ? 'Config / Compile...' : (isSingle ? 'Config...' : 'Auto Config...');
     }
     const req = {
       project_path: tab.projectPath,
@@ -1237,7 +1259,8 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
       propertie_location_dir: (document.getElementById('input-proploc-path')?.value || '').trim() || null,
       sync_web_lib_jars: !!document.getElementById('chk-sync-web-libs')?.checked,
       target_key: targetKey || null,
-      java_source_host: javaSource,
+      java_source_host: portalPrompt ? portalPrompt.source : null,
+      auto_compile: portalPrompt ? portalPrompt.autoCompile : null,
     };
 
     await captureConfigBaselines(tab, targetKey);
@@ -1286,14 +1309,23 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
       }
     }
 
-    const remaining = configStatusEntries(res.inspection).filter(entry =>
-      (!isSingle || entry.key === targetKey) && ['MISSING', 'NEEDS FIX', 'ERROR'].includes(configurationFileState(tab, entry.key).text));
+    const remaining = configStatusEntries(res.inspection).filter(entry => {
+      if (isSingle && entry.key !== targetKey) return false;
+      const st = configurationFileState(tab, entry.key).text;
+      const javaCfg = entry.name.toLowerCase().endsWith('.java') ? javaSourceConfigState(tab, entry.key)?.text : null;
+      return ['MISSING', 'NEEDS FIX', 'NEED CONFIG', 'NEED COMPILE', 'ERROR'].includes(st) || javaCfg === 'NEED CONFIG';
+    });
     if (remaining.length) {
-      tab.footerStatus = 'Configuration needs attention: ' + remaining.length + ' file(s)';
-      combinedMsg += '\n\nStill needs attention:\n' + remaining.map(entry => entry.name + ': ' + (entry.file?.detail || 'File missing')).join('\n');
+      tab.footerStatus = 'Needs attention: ' + remaining.length + ' file(s)';
+      combinedMsg += '\n\nStatus:\n' + remaining.map(entry => '- ' + entry.name + ': ' + describeConfigStatus(tab, entry.key)).join('\n');
+    } else if (isSingle) {
+      const singleEntry = configStatusEntries(res.inspection).find(entry => entry.key === targetKey);
+      if (singleEntry) {
+        combinedMsg += '\n\nStatus: ' + singleEntry.name + ' -> ' + describeConfigStatus(tab, targetKey);
+      }
     }
     showAlert(
-      remaining.length || res.success === false ? 'Configuration Needs Attention' : isSingle ? 'Config Complete' : 'Web Auto Config Complete',
+      remaining.length || res.success === false ? 'Configuration Status' : isSingle ? 'Config Complete' : 'Web Auto Config Complete',
       escapeHtml(combinedMsg).replace(/\n/g, '<br>'),
       remaining.length || res.success === false ? '[!]' : '[OK]'
     );
@@ -1305,6 +1337,46 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
       btn.disabled = !(tab && tab.inspection && tab.inspection.is_valid_directory);
       btn.textContent = origText || (isSingle ? 'Config' : 'Auto Config');
     }
+    tab.configAction = false;
+    if (tab.id === activeTabId) syncUIToActiveTab();
+  }
+}
+
+async function compileSingleJavaFile(targetKey, triggerBtn = null) {
+  const tab = getActiveTab();
+  if (!tab || !tab.projectPath || !targetKey || tab.configAction) return;
+
+  tab.configAction = true;
+  const btn = triggerBtn;
+  const origText = btn ? btn.textContent : 'Compile';
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  try {
+    if (btn) btn.textContent = 'Compiling...';
+    const res = await invoke('compile_portal_java_file', {
+      projectPath: tab.projectPath,
+      targetKey,
+      tomcatRoot: getCurrentTomcatPathForAction(),
+    });
+    tab.inspection = res.inspection;
+    await refreshConfigurationContents(tab);
+    const msg = configResultMessage(res, targetKey);
+    const statusLine = describeConfigStatus(tab, targetKey);
+    const fullMsg = `${msg}\n\nStatus: ${statusLine}`;
+    tab.footerStatus = res.success ? `OK COMPILE (${formatCurrentTime()})` : `NEED COMPILE (${formatCurrentTime()})`;
+    appendTabLog(tab, fullMsg);
+    tab.activePreviewKey = targetKey;
+    syncUIToActiveTab();
+    await loadPreviewFileForTab(tab, targetKey);
+    showAlert(
+      res.success ? 'OK COMPILE' : 'NEED COMPILE',
+      escapeHtml(fullMsg).replace(/\n/g, '<br>'),
+      res.success ? '[OK]' : '[X]'
+    );
+  } catch (err) {
+    appendTabLog(tab, `Compile Error: ${err}`);
+    showAlert('Compile Error', escapeHtml(String(err)), '[X]');
+  } finally {
+    if (btn) btn.textContent = origText || 'Compile';
     tab.configAction = false;
     if (tab.id === activeTabId) syncUIToActiveTab();
   }
@@ -1327,10 +1399,12 @@ async function saveDatabaseModal(testAfterSave) {
   result.textContent = 'Saving database.properties...';
   try {
     await captureConfigBaselines(tab, 'database_properties');
-    const saved = await invoke('run_web_auto_config', { req: {
-      project_path: tab.projectPath, target_key: 'database_properties',
-      db_host: host, db_name: database, db_user: user, db_password: password,
-    } });
+    const saved = await invoke('run_web_auto_config', {
+      req: {
+        project_path: tab.projectPath, target_key: 'database_properties',
+        db_host: host, db_name: database, db_user: user, db_password: password,
+      }
+    });
     tab.inspection = saved.inspection;
     await refreshConfigurationContents(tab);
     tab.dbInfo = await invoke('inspect_database_config', { projectPath: tab.projectPath });
@@ -1930,7 +2004,7 @@ async function openTomcatReadyModal(baseUrlOverride = null) {
 
   const links = buildProjectLaunchUrls(baseUrlOverride);
   if (subEl) {
-    subEl.textContent = 'Tomcat: ' + (lastTomcatInspection?.tomcat_path || '(unavailable)') + ' — ' + (links.length - 1) + ' configured context(s). Check LOG for deployment errors.';
+    subEl.textContent = 'Tomcat: ' + (lastTomcatInspection?.tomcat_path || '(unavailable)') + ' ? ' + (links.length - 1) + ' configured context(s). Check LOG for deployment errors.';
   }
   listEl.innerHTML = links
     .map(
@@ -2005,7 +2079,7 @@ function updatePortForwardLink() {
   const link = document.getElementById('pubip-pf-external-link');
   const endpoint = publicIpTomcatEndpoint;
   const url = endpoint && valid ? endpoint.protocol + '//' + endpoint.hostname + ':' + port : '';
-  link.textContent = url || (endpoint ? 'Nhập cổng nhận hợp lệ (1–65535)' : 'Chưa có thông tin Tomcat');
+  link.textContent = url || (endpoint ? 'Nh?p c?ng nh?n h?p l? (1?65535)' : 'Ch?a c? th?ng tin Tomcat');
   link.dataset.url = url;
   link.setAttribute('aria-disabled', String(!url || publicIpLoading));
   document.getElementById('modal-btn-add-pf').disabled = publicIpLoading || !url || port === Number(endpoint?.port);
@@ -2238,6 +2312,13 @@ window.addEventListener('DOMContentLoaded', async () => {
       void resetConfiguration(resetBtn.dataset.configKey);
       return;
     }
+    const compileBtn = e.target.closest ? e.target.closest('.btn-cfg-compile') : null;
+    if (compileBtn) {
+      e.stopPropagation();
+      const key = compileBtn.dataset.configKey;
+      if (key) void compileSingleJavaFile(key, compileBtn);
+      return;
+    }
     const cfgBtn = e.target.closest ? e.target.closest('.btn-cfg-single') : null;
     if (!cfgBtn) return;
     e.stopPropagation();
@@ -2364,7 +2445,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const connectAddress = publicIpTomcatEndpoint?.hostname || '';
     const connectPort = Number(publicIpTomcatEndpoint?.port || 0);
     if (!connectAddress || !Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535 || !connectPort || listenPort === connectPort) {
-      showAlert('Port Forward', 'Chọn cổng nhận hợp lệ (1–65535) khác cổng Tomcat; IP và cổng đích lấy từ Apache Tomcat.', '[!]');
+      showAlert('Port Forward', 'Ch?n c?ng nh?n h?p l? (1?65535) kh?c c?ng Tomcat; IP v? c?ng ??ch l?y t? Apache Tomcat.', '[!]');
       return;
     }
     void runNetworkHelperAction(

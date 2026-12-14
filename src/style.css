@@ -1127,7 +1127,9 @@ body {
   border: 1px solid #808080;
 }
 
-.btn-cfg-single {
+.btn-cfg-single,
+.btn-cfg-compile,
+.btn-cfg-reset {
   height: 17px !important;
   min-height: 17px !important;
   font-size: 10px !important;
@@ -1567,6 +1569,8 @@ body {
 #portal-config-files { display: contents; }
 #left-config-pane .cfg-section { margin: 0; padding: 8px; flex: 0 0 auto; }
 #left-config-pane .cfg-section-header { margin: 0; min-height: 24px; gap: 8px; }
+#left-config-pane .cfg-section-header > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#left-config-pane .cfg-section-header .legend-actions { flex-shrink: 0; }
 .mode-select-wrap { grid-column: 2; position: relative; width: 33.333%; min-width: 100px; }
 .build-control-row .mode-select-wrap .select-run-mode { width: 100%; appearance: none; background-image: none; padding-right: 22px; }
 .mode-select-arrow { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; font-size: 9px; }

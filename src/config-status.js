@@ -27,7 +27,7 @@ export function configurationChecks(inspection, key, content = '') {
   if (!entry) return [];
   if (!entry.file?.found) return [{ label: 'Configuration unavailable', ok: false, detail: 'File not found.' }];
   const checks = [];
-  const add = (label, actual, expected, line, path = false) => checks.push({ lines: line ? [line - 1] : [], label: label + (line ? ' (line ' + line + ')' : ''), ok: path ? normalize(actual) === normalize(expected) : actual === expected, detail: 'Current: ' + (actual || '(empty)') + ' â†’ Expected: ' + expected });
+  const add = (label, actual, expected, line, path = false) => checks.push({ lines: line ? [line - 1] : [], label: label + (line ? ' (line ' + line + ')' : ''), ok: path ? normalize(actual) === normalize(expected) : actual === expected, detail: 'Current: ' + (actual || '(empty)') + ' ¨ Expected: ' + expected });
   const lines = content.split(/\r?\n/);
   const props = lines.flatMap((line, index) => {
     if (/^\s*[#!]/.test(line)) return [];
@@ -43,13 +43,13 @@ export function configurationChecks(inspection, key, content = '') {
   } else if (entry.name === 'database.properties') {
     for (const prop of props) {
       const k = prop.key.toLowerCase();
-      if (['url','jdbc.url','db.url'].includes(k)) {
+      if (['url', 'jdbc.url', 'db.url'].includes(k)) {
         add('JDBC server', prop.value.match(/jdbc:sqlserver:\/\/([^;]+)/i)?.[1] || '', inspection.default_db_host, prop.line, true);
         add('JDBC database', prop.value.match(/databaseName=([^;]+)/i)?.[1] || '', inspection.default_db_name, prop.line, true);
-      } else if (['host','db.host','database.host'].includes(k)) add(prop.key, prop.value, inspection.default_db_host, prop.line, true);
-      else if (['database','databasename','db.name'].includes(k)) add(prop.key, prop.value, inspection.default_db_name, prop.line, true);
-      else if (['user','username','db.user'].includes(k)) add(prop.key, prop.value, inspection.default_db_user, prop.line);
-      else if (['pswd','password','db.password'].includes(k)) checks.push({lines: [prop.line - 1], label: prop.key + ' (line ' + prop.line + ')', ok: prop.value === inspection.default_db_password, detail: prop.value === inspection.default_db_password ? 'Matches saved password.' : 'Differs from saved password.'});
+      } else if (['host', 'db.host', 'database.host'].includes(k)) add(prop.key, prop.value, inspection.default_db_host, prop.line, true);
+      else if (['database', 'databasename', 'db.name'].includes(k)) add(prop.key, prop.value, inspection.default_db_name, prop.line, true);
+      else if (['user', 'username', 'db.user'].includes(k)) add(prop.key, prop.value, inspection.default_db_user, prop.line);
+      else if (['pswd', 'password', 'db.password'].includes(k)) checks.push({ lines: [prop.line - 1], label: prop.key + ' (line ' + prop.line + ')', ok: prop.value === inspection.default_db_password, detail: prop.value === inspection.default_db_password ? 'Matches saved password.' : 'Differs from saved password.' });
     }
   } else if (/^(ssoclient|ssoclien)\.properties$/.test(entry.name) || entry.name === 'ssoserver.properties') {
     const key = entry.name === 'ssoserver.properties' ? 'SsoServerUrl' : 'PortalDomain';
@@ -68,21 +68,21 @@ export function configurationChecks(inspection, key, content = '') {
   } else if (entry.name === 'propertie.location') {
     add('Properties directory', lines.find(line => line.trim() && !/^\s*[#!]/.test(line))?.trim() || '', inspection.expected_properties_dir, lines.findIndex(line => line.trim() && !/^\s*[#!]/.test(line)) + 1, true);
   } else if (entry.name === '.project') {
-    checks.push({label: 'JavaScript nature', ok: content.includes('<nature>org.eclipse.wst.jsdt.core.jsNature</nature>'), detail: 'org.eclipse.wst.jsdt.core.jsNature'});
+    checks.push({ label: 'JavaScript nature', ok: content.includes('<nature>org.eclipse.wst.jsdt.core.jsNature</nature>'), detail: 'org.eclipse.wst.jsdt.core.jsNature' });
   } else if (entry.name === '.classpath') {
     const xml = content.replace(/<!--[\s\S]*?-->/g, '');
-    checks.push({lines: lines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.web.container') ? [index] : []), label: 'Web app library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.web.container'), detail: 'org.eclipse.jst.j2ee.internal.web.container'});
+    checks.push({ lines: lines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.web.container') ? [index] : []), label: 'Web app library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.web.container'), detail: 'org.eclipse.jst.j2ee.internal.web.container' });
     if (inspection.project_name?.toLowerCase().includes('portal')) {
-      checks.push({lines: lines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.module.container') ? [index] : []), label: 'Module library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.module.container'), detail: 'org.eclipse.jst.j2ee.internal.module.container'});
-      for (const jar of inspection.missing_lib_jars || []) if (!xml.includes(jar)) checks.push({label: 'Library: ' + jar, ok: false, detail: 'Missing classpath entry.'});
+      checks.push({ lines: lines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.module.container') ? [index] : []), label: 'Module library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.module.container'), detail: 'org.eclipse.jst.j2ee.internal.module.container' });
+      for (const jar of inspection.missing_lib_jars || []) if (!xml.includes(jar)) checks.push({ label: 'Library: ' + jar, ok: false, detail: 'Missing classpath entry.' });
     }
     for (const [index, line] of lines.entries()) {
       if (!/kind="lib"/.test(line)) continue;
       const path = line.match(/path="([^"]+)"/)?.[1];
       const external = path && /tomcat/i.test(path) && /^(?:[a-z]:|[\\/])/i.test(path);
-      if (path) checks.push({lines: [index], label: 'Library: ' + path, ok: !external, detail: external ? 'Remove external Tomcat library.' : 'Classpath entry present.'});
+      if (path) checks.push({ lines: [index], label: 'Library: ' + path, ok: !external, detail: external ? 'Remove external Tomcat library.' : 'Classpath entry present.' });
     }
-  } else if (entry.name.endsWith('.java')) {
+  } else if (entry.name.toLowerCase().endsWith('.java')) {
     const authority = domain.replace(/^https?:\/\//, '');
     const marked = configurationLines(entry.name, content);
     for (const index of marked) {
@@ -93,38 +93,81 @@ export function configurationChecks(inspection, key, content = '') {
       const rewrite = line.match(/\.replace(?:All)?\s*\(\s*"([a-z0-9.:-]+)"\s*,\s*"([^"]*)"/i);
       const declaration = lines.slice(Math.max(0, index - 4), index).findLastIndex(previous => /^\s*String\s+(domainurl|urltx)\s*=/.test(previous) && line.trim().startsWith(previous.match(/String\s+(\w+)/)?.[1]));
       const affected = declaration >= 0 ? [Math.max(0, index - 4) + declaration, index] : [index];
-      checks.push({lines: affected, label: 'URL rewrite (line ' + (index + 1) + ')', ok: !!rewrite && rewrite[2] === authority, detail: (rewrite?.[1] || 'Source IP required') + ' â†’ ' + authority});
+      const urlOk = !!rewrite && rewrite[2] === authority;
+      checks.push({ lines: affected, label: 'URL rewrite (line ' + (index + 1) + ')', ok: urlOk, status: urlOk ? 'OK CONFIG' : 'NEED CONFIG', detail: (rewrite?.[1] || 'Source IP required') + ' ¨ ' + authority });
     }
   }
-  if (!checks.length) checks.push({label: 'Required configuration', ok: false, detail: 'No supported configuration entries were found. Review this file before treating it as configured.'});
-  if (entry.name.endsWith('.java')) {
+  if (!checks.length) checks.push({ label: 'Required configuration', ok: false, detail: 'No supported configuration entries were found. Review this file before treating it as configured.' });
+  if (entry.name.toLowerCase().endsWith('.java')) {
     const runtime = inspection.portal_java_runtime?.find(item => normalize(item.source_path) === normalize(entry.file.path));
-    if (runtime) checks.push({label: 'Compiled class / deployment', ok: runtime.ok, detail: runtime.detail + ' ' + runtime.class_path});
+    if (runtime) checks.push({ label: 'Compiled class / deployment', ok: runtime.ok, status: runtime.ok ? 'OK COMPILE' : 'NEED COMPILE', detail: runtime.detail + ' ' + runtime.class_path });
   }
   if (entry.name === 'database.properties') {
     let seenKeys = new Set();
     for (const prop of props) {
       const key = prop.key.toLowerCase();
       if (key === 'database_name') seenKeys = new Set();
-      if (seenKeys.has(key)) checks.push({lines: [prop.line - 1], label: 'Duplicate setting: ' + prop.key, ok: false, detail: 'Repeated key in the same database block. Review before running.'});
+      if (seenKeys.has(key)) checks.push({ lines: [prop.line - 1], label: 'Duplicate setting: ' + prop.key, ok: false, detail: 'Repeated key in the same database block. Review before running.' });
       seenKeys.add(key);
     }
     for (const [label, keys] of [
-      ['Database URL / host', ['url','jdbc.url','db.url','database.url','host','db.host','database.host']],
-      ['Database user', ['user','username','db.user']],
-      ['Database password entry', ['pswd','password','db.password']],
-    ]) if (!props.some(prop => keys.includes(prop.key.toLowerCase()))) checks.push({label, ok: false, detail: 'Required setting is missing.'});
+      ['Database URL / host', ['url', 'jdbc.url', 'db.url', 'database.url', 'host', 'db.host', 'database.host']],
+      ['Database user', ['user', 'username', 'db.user']],
+      ['Database password entry', ['pswd', 'password', 'db.password']],
+    ]) if (!props.some(prop => keys.includes(prop.key.toLowerCase()))) checks.push({ label, ok: false, detail: 'Required setting is missing.' });
   }
   for (const check of inspection.runtime_config_checks || []) {
-    if (check.key === key) checks.push({label: check.label, ok: check.ok, detail: check.detail});
+    if (check.key === key) checks.push({ label: check.label, ok: check.ok, detail: check.detail });
   }
   return checks;
 }
 
+export function javaSourceConfigState(tab, key) {
+  const entry = configStatusEntries(tab?.inspection).find(item => item.key === key);
+  const file = entry?.file;
+  if (!file?.found) return null;
+  const content = tab.activePreviewKey === key && tab.previewEditable && tab.previewDirty ? tab.previewDraftContent : tab.configContents?.[key];
+  if (content === undefined) {
+    const ok = !file.needs_fix;
+    return { text: ok ? 'OK CONFIG' : 'NEED CONFIG', color: ok ? 'badge-green' : 'badge-yellow' };
+  }
+  const sourceChecks = configurationChecks(tab.inspection, key, content).filter(check => check.label !== 'Compiled class / deployment');
+  const ok = sourceChecks.length > 0 && sourceChecks.every(check => check.ok);
+  return { text: ok ? 'OK CONFIG' : 'NEED CONFIG', color: ok ? 'badge-green' : 'badge-yellow' };
+}
+
+export function javaCompileState(tab, key) {
+  const entry = configStatusEntries(tab?.inspection).find(item => item.key === key);
+  const file = entry?.file;
+  if (!file?.found) return { text: 'MISSING', color: 'badge-red' };
+  const runtime = tab?.inspection?.portal_java_runtime?.find(item => normalize(item.source_path) === normalize(file.path));
+  const ok = !!runtime?.ok;
+  return { text: ok ? 'OK COMPILE' : 'NEED COMPILE', color: ok ? 'badge-green' : 'badge-yellow' };
+}
+
+export function describeConfigStatus(tab, key) {
+  const entry = configStatusEntries(tab?.inspection).find(item => item.key === key);
+  if (!entry?.file?.found) return 'MISSING';
+  if (entry.name.toLowerCase().endsWith('.java')) {
+    const cfg = javaSourceConfigState(tab, key);
+    const cmp = javaCompileState(tab, key);
+    return [cfg?.text, cmp?.text].filter(Boolean).join(' / ');
+  }
+  const content = tab.activePreviewKey === key && tab.previewEditable && tab.previewDirty ? tab.previewDraftContent : tab.configContents?.[key];
+  if (content === undefined) return entry.file.detail || 'NEEDS FIX';
+  const failed = configurationChecks(tab.inspection, key, content).filter(c => !c.ok);
+  if (!failed.length) return 'OK';
+  return failed.map(c => c.label + ' (' + (c.status || 'NEEDS FIX') + ')').join(', ');
+}
+
 export function configurationFileState(tab, key) {
   if (tab?.checkingConfig) return { text: 'CHECKING', color: 'badge-yellow' };
-  const file = configStatusEntries(tab?.inspection).find(entry => entry.key === key)?.file;
+  const entry = configStatusEntries(tab?.inspection).find(item => item.key === key);
+  const file = entry?.file;
   if (!file?.found) return { text: 'MISSING', color: 'badge-red' };
+  if (entry.name.toLowerCase().endsWith('.java')) {
+    return javaCompileState(tab, key);
+  }
   if (key === 'database_properties' && tab.dbConnStatus === 'failed') return { text: 'ERROR', color: 'badge-red' };
   const content = tab.activePreviewKey === key && tab.previewEditable && tab.previewDirty ? tab.previewDraftContent : tab.configContents?.[key];
   if (content === undefined) return { text: 'NEEDS FIX', color: 'badge-yellow' };
@@ -167,7 +210,7 @@ export function renderConfigChecklist(inspection, selectedKey, content, tab) {
   const checks = configurationChecks(inspection, selectedKey, content);
   if (selectedKey === 'database_properties' && tab) {
     const pending = tab.dbConnStatus !== 'failed' && (tab.dbConnStatus !== 'ok' || tab.previewDirty);
-    checks.push({label: 'Database connection', ok: !pending && tab.dbConnStatus === 'ok', status: pending ? 'PENDING' : tab.dbConnStatus === 'failed' ? 'ERROR' : 'OK', detail: pending ? 'Save changes and test connection.' : tab.dbConnMessage || 'Connection verified.'});
+    checks.push({ label: 'Database connection', ok: !pending && tab.dbConnStatus === 'ok', status: pending ? 'PENDING' : tab.dbConnStatus === 'failed' ? 'ERROR' : 'OK', detail: pending ? 'Save changes and test connection.' : tab.dbConnMessage || 'Connection verified.' });
   }
   if (!checks.length) { container.textContent = 'No configurable items in this selection.'; return; }
   for (const check of checks) {
@@ -186,7 +229,7 @@ export function renderConfigChecklist(inspection, selectedKey, content, tab) {
     icon.className = 'config-check-icon';
     icon.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
-    text.textContent = label + ' â€” ' + (status || (ok ? 'OK' : 'NEEDS FIX'));
+    text.textContent = label + ' ? ' + (status || (ok ? 'OK' : 'NEEDS FIX'));
     const detail = document.createElement('small');
     detail.textContent = description;
     row.append(icon, text, detail);

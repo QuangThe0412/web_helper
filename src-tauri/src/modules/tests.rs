@@ -179,6 +179,8 @@ mod tests {
             propertie_location_dir: None,
             sync_web_lib_jars: Some(true),
             target_key: None,
+            java_source_host: None,
+            auto_compile: None,
         })
         .unwrap();
 
@@ -242,6 +244,8 @@ mod tests {
             propertie_location_dir: None,
             sync_web_lib_jars: Some(true),
             target_key: None,
+            java_source_host: None,
+            auto_compile: None,
         })
         .unwrap();
         assert!(res2.updated_files.is_empty(), "Second run should have 0 updates: {:?}", res2.updated_files);

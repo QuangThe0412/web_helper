@@ -39,18 +39,25 @@ export function configurationLines(path, content) {
         if (propertyDir && /<\/param-value>/i.test(line)) propertyDir = false;
         break;
       case '.classpath':
-        match = /runtimeTarget|j2ee\.internal\.(web|module)\.container|WEB-INF[\\/]lib|<\/classpath>/i.test(line);
+        match = /org\.eclipse\.jst\.server\.core\.container|runtimeTarget|j2ee\.internal\.(web|module)\.container|WEB-INF[\\/]lib|<\/classpath>/i.test(line);
         break;
       case '.project':
         match = /<\/?natures>|jsNature/.test(line);
         break;
+      case 'createuserallurldao.java':
+        match = /^\s*(?:String\s+)?(?:domainurl|urltx)\s*=/.test(line);
+        break;
       case 'functiongroupdao.java':
       case 'bizmenuaction.java':
       case 'portalmainaction.java':
-      case 'createuserallurldao.java':
-        match = name === 'createuserallurldao.java'
-          ? /^\s*(?:String\s+)?(?:domainurl|urltx)\s*=/.test(line)
-          : /\.setUrl\s*\(/.test(line) && /resultSet\.getString\s*\(\s*"URL"|(?:outputRowBean|daoOutputMenuItemBean)\.getUrl\s*\(/.test(line);
+      case 'portalmaindao.java':
+        match = /\.setUrl\s*\(/.test(line) && /resultSet\.getString\s*\(\s*"(?:URL|URL_TX)"|(?:outputRowBean|daoOutputMenuItemBean)\.getUrl\s*\(/.test(line);
+        break;
+      default:
+        if (name.endsWith('.java')) {
+          match = /^\s*(?:String\s+)?(?:domainurl|urltx)\s*=/.test(line)
+            || (/\.setUrl\s*\(/.test(line) && /resultSet\.getString\s*\(\s*"(?:URL|URL_TX)"|(?:outputRowBean|daoOutputMenuItemBean)\.getUrl\s*\(/.test(line));
+        }
         break;
     }
     if (match) marked.push(index);
