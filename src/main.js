@@ -8,18 +8,19 @@ import { invoke } from './modal-loading.js';
 import { listen } from '@tauri-apps/api/event';
 
 const configHelp = {
-  "database_properties": "Thi?t l?p k?t n?i c? s? d? li?u c?a project, g?m server, database, user v? m?t kh?u.",
-  "ssoclient_properties": "Thi?t l?p PortalDomain ?? ?ng d?ng k?t n?i SSO. Config gi? nguy?n PortalContextPath. Ch?n file ?? ch?nh n?i dung trong editor b?n ph?i.",
-  "stcliblog4j_properties": "??a ???ng d?n c?c file log v? th? m?c log ???c ch?n cho project.",
-  "web_xml": "Thi?t l?p property-dir ?? ?ng d?ng ??c ??ng th? m?c properties tr?n m?y hi?n t?i.",
-  "propertie_location": "C?p nh?t v? tr? th? m?c properties m? th? vi?n ?ng d?ng s? d?ng.",
-  "classpath_file": "Thi?t l?p Tomcat runtime v? ??ng b? th? vi?n WEB-INF/lib v?o Eclipse classpath.",
-  ".project": "B? sung JavaScript nature cho project portal trong Eclipse.",
-  "ssoserver.properties": "C?p nh?t SsoServerUrl theo PortalDomain. Gi? c?u h?nh PDA hi?n c?.",
-  "FunctionGroupDao.java": "??i ??a ch? ngu?n trong URL nh?m ch?c n?ng sang host v? port c?a PortalDomain.",
-  "BizmenuAction.java": "??i ??a ch? ngu?n trong c?c link menu nghi?p v? sang host v? port c?a PortalDomain.",
-  "PortalmainAction.java": "??i ??a ch? ngu?n trong c?c link menu ch?nh c?a portal sang host v? port c?a PortalDomain.",
-  "CreateUserAllUrlDao.java": "??ng b? host v? port trong DOMAIN_URL_TX ?? ??i chi?u URL v? quy?n truy c?p SSO."
+  "database_properties": "Thiết lập kết nối cơ sở dữ liệu của project, gồm server, database, user và mật khẩu.",
+  "ssoclient_properties": "Thiết lập PortalDomain để ứng dụng kết nối SSO. Config giữ nguyên PortalContextPath. Chọn file để chỉnh nội dung trong editor bên phải.",
+  "stcliblog4j_properties": "Đưa đường dẫn các file log về thư mục log được chọn cho project.",
+  "web_xml": "Thiết lập property-dir để ứng dụng đọc đúng thư mục properties trên máy hiện tại.",
+  "propertie_location": "Cập nhật vị trí thư mục properties mà thư viện ứng dụng sử dụng.",
+  "classpath_file": "Thiết lập Tomcat runtime và đồng bộ thư viện WEB-INF/lib vào Eclipse classpath.",
+  ".project": "Bổ sung JavaScript nature cho project portal trong Eclipse.",
+  "ssoserver.properties": "Cập nhật SsoServerUrl theo PortalDomain. Giữ cấu hình PDA hiện có.",
+  "FunctionGroupDao.java": "Đổi địa chỉ nguồn trong URL nhóm chức năng sang host và port của PortalDomain.",
+  "BizmenuAction.java": "Đổi địa chỉ nguồn trong các link menu nghiệp vụ sang host và port của PortalDomain.",
+  "PortalmainAction.java": "Đổi địa chỉ nguồn trong các link menu chính của portal sang host và port của PortalDomain.",
+  "PortalMainDao.java": "Đổi địa chỉ nguồn trong URL_TX của portal sang host và port của PortalDomain.",
+  "CreateUserAllUrlDao.java": "Đồng bộ host và port trong DOMAIN_URL_TX để đối chiếu URL và quyền truy cập SSO."
 };
 
 let projectTabs = [];
@@ -329,7 +330,7 @@ function renderFilePathRows(tab) {
     const javaCfgBadge = isJava
       ? '<span class="badge cfg-java-config-badge ' + (file.found ? (!file.needs_fix ? 'badge-green' : 'badge-yellow') : 'badge-gray') + '"' + (file.found ? '' : ' style="display:none;"') + '>' + (!file.needs_fix ? 'OK CONFIG' : 'NEED CONFIG') + '</span>'
       : '';
-    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'C?u h?nh file portal theo PortalDomain hi?n t?i.') + '">' +
+    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'Cấu hình file portal theo PortalDomain hiện tại.') + '">' +
       '<div class="cfg-section-header"><span>' + escapeHtml(name) + '</span><div class="legend-actions">' +
       '<button type="button" class="win95-btn btn-xs btn-cfg-single" data-config-key="' + key + '" title="Config ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Config</button>' +
       compileBtn +
@@ -644,7 +645,7 @@ function renderFooterUI(tab) {
     if (!tcPath) {
       tomcatVal.textContent = 'Not found';
       setFooterPillState(tomcatBtn, 'err');
-      if (tomcatBtn) tomcatBtn.title = 'Apache Tomcat not found ? click to select folder';
+      if (tomcatBtn) tomcatBtn.title = 'Apache Tomcat not found - click to select folder';
     } else {
       tomcatVal.textContent = tcPath;
       setFooterPillState(tomcatBtn, 'ok');
@@ -659,7 +660,7 @@ function renderFooterUI(tab) {
       dbVal.textContent = 'N/A';
       setFooterPillState(dbBtn, 'err');
       if (dbBtn) {
-        dbBtn.title = 'No valid Web project opened ? cannot test Database connection';
+        dbBtn.title = 'No valid Web project opened - cannot test Database connection';
       }
     } else if (!dbInfo || !dbInfo.found || !dbInfo.effective_server) {
       dbVal.textContent =
@@ -671,7 +672,7 @@ function renderFooterUI(tab) {
         dbBtn.title =
           (dbInfo && dbInfo.warning_message) ||
           tab.dbConnMessage ||
-          'Database configuration missing or incomplete ? cannot test connection';
+          'Database configuration missing or incomplete - cannot test connection';
       }
     } else {
       const st = (tab && tab.dbConnStatus) || 'idle';
@@ -918,7 +919,7 @@ async function saveActivePreviewFile() {
           tab.dbConnStatus = 'failed';
           tab.dbConnMessage =
             (dbInfo && dbInfo.warning_message) ||
-            'database.properties incomplete ? cannot test DB connection.';
+            'database.properties incomplete - cannot test DB connection.';
           renderFooterUI(tab);
         }
       } else if (savedKey === 'classpath_file') {
@@ -1028,7 +1029,7 @@ async function autoTestDatabaseForTab(tab) {
       tab.dbConnMessage =
         (tab.dbInfo && tab.dbInfo.warning_message) ||
         (tab.dbConnStatus === 'failed'
-          ? 'database.properties missing or incomplete ? cannot test DB connection.'
+          ? 'database.properties missing or incomplete - cannot test DB connection.'
           : '');
       if (tab.id === activeTabId) {
         renderDatabaseConfigStatusBadge(tab);
@@ -1128,7 +1129,7 @@ async function inspectWebProjectForTab(tab, rawPath) {
         tab.dbConnStatus = 'failed';
         tab.dbConnMessage =
           (dbInfo && dbInfo.warning_message) ||
-          'database.properties missing or incomplete ? cannot test DB connection.';
+          'database.properties missing or incomplete - cannot test DB connection.';
         if (tab.id === activeTabId) renderFooterUI(tab);
       }
     }
@@ -1304,7 +1305,7 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
         tab.dbConnStatus = 'failed';
         tab.dbConnMessage =
           (dbInfo && dbInfo.warning_message) ||
-          'database.properties missing or incomplete ? cannot test DB connection.';
+          'database.properties missing or incomplete - cannot test DB connection.';
         renderFooterUI(tab);
       }
     }
@@ -2079,7 +2080,7 @@ function updatePortForwardLink() {
   const link = document.getElementById('pubip-pf-external-link');
   const endpoint = publicIpTomcatEndpoint;
   const url = endpoint && valid ? endpoint.protocol + '//' + endpoint.hostname + ':' + port : '';
-  link.textContent = url || (endpoint ? 'Nh?p c?ng nh?n h?p l? (1?65535)' : 'Ch?a c? th?ng tin Tomcat');
+  link.textContent = url || (endpoint ? 'Nhập cổng nhận hợp lệ (1-65535)' : 'Chưa có thông tin Tomcat');
   link.dataset.url = url;
   link.setAttribute('aria-disabled', String(!url || publicIpLoading));
   document.getElementById('modal-btn-add-pf').disabled = publicIpLoading || !url || port === Number(endpoint?.port);
@@ -2445,7 +2446,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const connectAddress = publicIpTomcatEndpoint?.hostname || '';
     const connectPort = Number(publicIpTomcatEndpoint?.port || 0);
     if (!connectAddress || !Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535 || !connectPort || listenPort === connectPort) {
-      showAlert('Port Forward', 'Ch?n c?ng nh?n h?p l? (1?65535) kh?c c?ng Tomcat; IP v? c?ng ??ch l?y t? Apache Tomcat.', '[!]');
+      showAlert('Port Forward', 'Chọn cổng nhận hợp lệ (1-65535) khác cổng Tomcat; IP và cổng đích lấy từ Apache Tomcat.', '[!]');
       return;
     }
     void runNetworkHelperAction(

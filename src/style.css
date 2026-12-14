@@ -24,10 +24,14 @@ body {
   height: 100%;
   overflow: hidden;
   background-color: var(--win-gray);
-  font-family: "MS Sans Serif", "Tahoma", "Segoe UI", Arial, sans-serif;
+  font-family: "Tahoma", "Segoe UI", Arial, sans-serif;
   font-size: 11px;
   color: #000000;
   user-select: none;
+}
+
+.title-bar, .window, button, input, label, legend, li[role=tab], option, select, table, textarea, ul.tree-view {
+  font-family: "Tahoma", "Segoe UI", Arial, sans-serif;
 }
 
 .app-container {

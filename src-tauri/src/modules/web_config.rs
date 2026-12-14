@@ -2796,8 +2796,8 @@ fn configure_portal_text_with_source(
             }
         }
         for var in ["domainurl", "urltx"] {
-            let source = if var == "domainurl" { "hmp" } else { "m" };
-            let original = format!("String {}=(String){}.get(\"DOMAIN_URL_TX\");", var, source);
+            let map_var = if var == "domainurl" { "hmp" } else { "m" };
+            let original = format!("String {}=(String){}.get(\"DOMAIN_URL_TX\");", var, map_var);
             if !result.lines().any(|line| {
                 let line = line.trim();
                 line.starts_with(&format!("{} =", var)) || line.starts_with(&format!("{}=", var))
@@ -3537,5 +3537,41 @@ mod portal_config_tests {
         assert!(updated.contains(
             "rowBean.setUrl((resultSet.getString( \"URL\" ) == null ? null : resultSet.getString( \"URL\" ).replace(\"10.60.143.113:8080\", \"172.16.0.196:8085\")));"
         ));
+    }
+
+    #[test]
+    fn create_user_all_url_dao_uses_user_source_not_map_var() {
+        let path = Path::new("CreateUserAllUrlDao.java");
+        let original = concat!(
+            "\t\t\t\t\tString domainurl=(String)hmp.get(\"DOMAIN_URL_TX\");\n",
+            "\t\t\t\t\tString urltx=(String)m.get(\"DOMAIN_URL_TX\");\n"
+        );
+        let updated = configure_portal_text_with_source(
+            path,
+            original,
+            "http://172.16.0.196:8085",
+            Some("10.60.143.113:8080"),
+        );
+        assert!(updated.contains(
+            "domainurl = domainurl == null ? null : domainurl.replace(\"10.60.143.113:8080\", \"172.16.0.196:8085\");"
+        ));
+        assert!(updated.contains(
+            "urltx = urltx == null ? null : urltx.replace(\"10.60.143.113:8080\", \"172.16.0.196:8085\");"
+        ));
+        assert!(!updated.contains(".replace(\"hmp\","));
+        assert!(!updated.contains(".replace(\"m\","));
+
+        let broken_before = concat!(
+            "\t\t\t\t\tString domainurl=(String)hmp.get(\"DOMAIN_URL_TX\");\n",
+            "\t\t\t\t\tdomainurl = domainurl == null ? null : domainurl.replace(\"hmp\", \"172.16.0.196:8085\");\n"
+        );
+        let repaired = configure_portal_text_with_source(
+            path,
+            broken_before,
+            "http://172.16.0.196:8085",
+            Some("10.60.143.113:8080"),
+        );
+        assert!(repaired.contains(".replace(\"10.60.143.113:8080\", \"172.16.0.196:8085\")"));
+        assert!(!repaired.contains(".replace(\"hmp\","));
     }
 }

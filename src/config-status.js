@@ -27,7 +27,7 @@ export function configurationChecks(inspection, key, content = '') {
   if (!entry) return [];
   if (!entry.file?.found) return [{ label: 'Configuration unavailable', ok: false, detail: 'File not found.' }];
   const checks = [];
-  const add = (label, actual, expected, line, path = false) => checks.push({ lines: line ? [line - 1] : [], label: label + (line ? ' (line ' + line + ')' : ''), ok: path ? normalize(actual) === normalize(expected) : actual === expected, detail: 'Current: ' + (actual || '(empty)') + ' ¨ Expected: ' + expected });
+  const add = (label, actual, expected, line, path = false) => checks.push({ lines: line ? [line - 1] : [], label: label + (line ? ' (line ' + line + ')' : ''), ok: path ? normalize(actual) === normalize(expected) : actual === expected, detail: 'Current: ' + (actual || '(empty)') + ' -> Expected: ' + expected });
   const lines = content.split(/\r?\n/);
   const props = lines.flatMap((line, index) => {
     if (/^\s*[#!]/.test(line)) return [];
@@ -94,7 +94,7 @@ export function configurationChecks(inspection, key, content = '') {
       const declaration = lines.slice(Math.max(0, index - 4), index).findLastIndex(previous => /^\s*String\s+(domainurl|urltx)\s*=/.test(previous) && line.trim().startsWith(previous.match(/String\s+(\w+)/)?.[1]));
       const affected = declaration >= 0 ? [Math.max(0, index - 4) + declaration, index] : [index];
       const urlOk = !!rewrite && rewrite[2] === authority;
-      checks.push({ lines: affected, label: 'URL rewrite (line ' + (index + 1) + ')', ok: urlOk, status: urlOk ? 'OK CONFIG' : 'NEED CONFIG', detail: (rewrite?.[1] || 'Source IP required') + ' ¨ ' + authority });
+      checks.push({ lines: affected, label: 'URL rewrite (line ' + (index + 1) + ')', ok: urlOk, status: urlOk ? 'OK CONFIG' : 'NEED CONFIG', detail: (rewrite?.[1] || 'Source IP required') + ' -> ' + authority });
     }
   }
   if (!checks.length) checks.push({ label: 'Required configuration', ok: false, detail: 'No supported configuration entries were found. Review this file before treating it as configured.' });
@@ -229,7 +229,7 @@ export function renderConfigChecklist(inspection, selectedKey, content, tab) {
     icon.className = 'config-check-icon';
     icon.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
-    text.textContent = label + ' ? ' + (status || (ok ? 'OK' : 'NEEDS FIX'));
+    text.textContent = label + ' - ' + (status || (ok ? 'OK' : 'NEEDS FIX'));
     const detail = document.createElement('small');
     detail.textContent = description;
     row.append(icon, text, detail);
