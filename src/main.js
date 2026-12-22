@@ -8,24 +8,27 @@ import { invoke } from './modal-loading.js';
 import { listen } from '@tauri-apps/api/event';
 
 const configHelp = {
-  "database_properties": "Thiết lập kết nối cơ sở dữ liệu của project, gồm server, database, user và mật khẩu.",
-  "ssoclient_properties": "Thiết lập PortalDomain để ứng dụng kết nối SSO. Config giữ nguyên PortalContextPath. Chọn file để chỉnh nội dung trong editor bên phải.",
-  "stcliblog4j_properties": "Đưa đường dẫn các file log về thư mục log được chọn cho project.",
-  "web_xml": "Thiết lập property-dir để ứng dụng đọc đúng thư mục properties trên máy hiện tại.",
-  "propertie_location": "Cập nhật vị trí thư mục properties mà thư viện ứng dụng sử dụng.",
-  "classpath_file": "Thiết lập Tomcat runtime và đồng bộ thư viện WEB-INF/lib vào Eclipse classpath.",
-  ".project": "Bổ sung JavaScript nature cho project portal trong Eclipse.",
-  "ssoserver.properties": "Cập nhật SsoServerUrl theo PortalDomain. Giữ cấu hình PDA hiện có.",
-  "FunctionGroupDao.java": "Đổi địa chỉ nguồn trong URL nhóm chức năng sang host và port của PortalDomain.",
-  "BizmenuAction.java": "Đổi địa chỉ nguồn trong các link menu nghiệp vụ sang host và port của PortalDomain.",
-  "PortalmainAction.java": "Đổi địa chỉ nguồn trong các link menu chính của portal sang host và port của PortalDomain.",
-  "PortalMainDao.java": "Đổi địa chỉ nguồn trong URL_TX của portal sang host và port của PortalDomain.",
-  "CreateUserAllUrlDao.java": "Đồng bộ host và port trong DOMAIN_URL_TX để đối chiếu URL và quyền truy cập SSO."
+  "database_properties": "Thi?t l?p k?t n?i c? s? d? li?u c?a project, g?m server, database, user v? m?t kh?u.",
+  "ssoclient_properties": "Thi?t l?p PortalDomain ?? ?ng d?ng k?t n?i SSO. Config gi? nguy?n PortalContextPath. Ch?n file ?? ch?nh n?i dung trong editor b?n ph?i.",
+  "stcliblog4j_properties": "??a ???ng d?n c?c file log v? th? m?c log ???c ch?n cho project.",
+  "web_xml": "Thi?t l?p property-dir ?? ?ng d?ng ??c ??ng th? m?c properties tr?n m?y hi?n t?i.",
+  "propertie_location": "C?p nh?t v? tr? th? m?c properties m? th? vi?n ?ng d?ng s? d?ng.",
+  "classpath_file": "Thi?t l?p Tomcat runtime v? ??ng b? th? vi?n WEB-INF/lib v?o Eclipse classpath.",
+  ".project": "B? sung JavaScript nature cho project portal trong Eclipse.",
+  "ssoserver.properties": "C?p nh?t SsoServerUrl theo PortalDomain. Gi? c?u h?nh PDA hi?n c?.",
+  "FunctionGroupDao.java": "??i ??a ch? ngu?n trong URL nh?m ch?c n?ng sang host v? port c?a PortalDomain.",
+  "BizmenuAction.java": "??i ??a ch? ngu?n trong c?c link menu nghi?p v? sang host v? port c?a PortalDomain.",
+  "PortalmainAction.java": "??i ??a ch? ngu?n trong c?c link menu ch?nh c?a portal sang host v? port c?a PortalDomain.",
+  "PortalMainDao.java": "??i ??a ch? ngu?n trong URL_TX c?a portal sang host v? port c?a PortalDomain.",
+  "CreateUserAllUrlDao.java": "??ng b? host v? port trong DOMAIN_URL_TX ?? ??i chi?u URL v? quy?n truy c?p SSO."
 };
 
 let projectTabs = [];
 let activeTabId = null;
 let tabCounter = 0;
+let draggingTabId = null;
+const WORKSPACE_STORAGE_KEY = 'web-helper.workspaces.v1';
+let workspacesState = { activeWorkspaceId: 'ws_default', workspaces: [] };
 let historyListCache = [];
 let globalJavaInfo = null;
 let globalAntInfo = null;
@@ -136,8 +139,268 @@ function appendTabLog(tab, message) {
   }
 }
 
+function getActiveWorkspace() {
+  if (!workspacesState.workspaces.length) return null;
+  return (
+    workspacesState.workspaces.find((ws) => ws.id === workspacesState.activeWorkspaceId) ||
+    workspacesState.workspaces[0]
+  );
+}
+
+function saveWorkspacesToStorage() {
+  try {
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(workspacesState));
+  } catch (err) {
+    console.error('Failed to save workspaces:', err);
+  }
+}
+
+function loadWorkspacesFromStorage(fallbackTabs = [], fallbackActiveIdx = 0) {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
+        const sanitized = parsed.workspaces
+          .filter((ws) => ws && typeof ws.id === 'string' && typeof ws.name === 'string' && ws.name.trim())
+          .map((ws) => ({
+            id: ws.id,
+            name: ws.name.trim(),
+            openTabs: Array.isArray(ws.openTabs) ? ws.openTabs.filter((p) => typeof p === 'string' && p.trim()) : [],
+            activeTabIndex: Number.isInteger(ws.activeTabIndex) && ws.activeTabIndex >= 0 ? ws.activeTabIndex : 0,
+          }));
+        if (sanitized.length > 0) {
+          const activeExists = sanitized.some((ws) => ws.id === parsed.activeWorkspaceId);
+          workspacesState = {
+            activeWorkspaceId: activeExists ? parsed.activeWorkspaceId : sanitized[0].id,
+            workspaces: sanitized,
+          };
+          return;
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load workspaces:', err);
+  }
+  const cleanFallback = Array.isArray(fallbackTabs) ? fallbackTabs.filter((p) => typeof p === 'string' && p.trim()) : [];
+  const safeIdx = cleanFallback.length ? Math.min(Math.max(0, fallbackActiveIdx || 0), cleanFallback.length - 1) : 0;
+  workspacesState = {
+    activeWorkspaceId: 'ws_default',
+    workspaces: [
+      {
+        id: 'ws_default',
+        name: 'Default',
+        openTabs: cleanFallback,
+        activeTabIndex: safeIdx,
+      },
+    ],
+  };
+  saveWorkspacesToStorage();
+}
+
+function renderWorkspaceButton() {
+  const ws = getActiveWorkspace();
+  const labelEl = document.getElementById('workspace-name-label');
+  const btnEl = document.getElementById('btn-workspace-switcher');
+  const name = ws ? ws.name : 'Default';
+  if (labelEl) labelEl.textContent = name;
+  if (btnEl) btnEl.title = `Workspace: ${name} (b?m ?? ch?n ho?c t?o m?i)`;
+}
+
+function syncCurrentTabsIntoActiveWorkspace() {
+  const ws = getActiveWorkspace();
+  if (!ws) return;
+  const openTabs = projectTabs
+    .map((t) => (t.projectPath || '').trim())
+    .filter((p) => p !== '');
+  const activeTab = getActiveTab();
+  const activeIdx =
+    activeTab && activeTab.projectPath
+      ? openTabs.findIndex(
+        (p) => normalizeProjectKeyLocal(p) === normalizeProjectKeyLocal(activeTab.projectPath)
+      )
+      : 0;
+  ws.openTabs = openTabs;
+  ws.activeTabIndex = activeIdx >= 0 ? activeIdx : 0;
+  saveWorkspacesToStorage();
+}
+
+function renderWorkspaceModal() {
+  const listEl = document.getElementById('workspace-list');
+  if (!listEl) return;
+  listEl.replaceChildren();
+  const activeWs = getActiveWorkspace();
+  const canDelete = workspacesState.workspaces.length > 1;
+
+  workspacesState.workspaces.forEach((ws) => {
+    const isActive = activeWs && ws.id === activeWs.id;
+    const row = document.createElement('div');
+    row.className = `workspace-item-row${isActive ? ' active' : ''}`;
+
+    const info = document.createElement('div');
+    info.className = 'workspace-item-info';
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'workspace-item-name';
+    const nameText = document.createElement('span');
+    nameText.textContent = ws.name;
+    nameRow.appendChild(nameText);
+    if (isActive) {
+      const badge = document.createElement('span');
+      badge.className = 'badge badge-green';
+      badge.textContent = 'ACTIVE';
+      nameRow.appendChild(badge);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'workspace-item-meta';
+    const count = isActive
+      ? projectTabs.filter((t) => (t.projectPath || '').trim()).length
+      : (ws.openTabs || []).length;
+    meta.textContent = `${count} tab(s)`;
+
+    info.append(nameRow, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'workspace-item-actions';
+
+    const selectBtn = document.createElement('button');
+    selectBtn.type = 'button';
+    selectBtn.className = 'win95-btn btn-xs';
+    selectBtn.textContent = isActive ? 'Current' : 'Select';
+    selectBtn.disabled = !!isActive;
+    selectBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void switchWorkspace(ws.id);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'win95-btn btn-xs';
+    delBtn.textContent = 'Delete';
+    delBtn.disabled = !canDelete;
+    delBtn.title = canDelete ? `X?a workspace "${ws.name}"` : 'Kh?ng th? x?a workspace duy nh?t';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void deleteWorkspace(ws.id);
+    });
+
+    actions.append(selectBtn, delBtn);
+    row.append(info, actions);
+    row.addEventListener('click', () => {
+      void switchWorkspace(ws.id);
+    });
+    listEl.appendChild(row);
+  });
+}
+
+function openWorkspaceModal() {
+  const modal = document.getElementById('modal-workspace');
+  const errEl = document.getElementById('workspace-modal-error');
+  const input = document.getElementById('input-new-workspace-name');
+  if (!modal) return;
+  if (errEl) errEl.textContent = '';
+  if (input) input.value = '';
+  renderWorkspaceModal();
+  modal.style.display = 'flex';
+  if (input) input.focus();
+}
+
+function closeWorkspaceModal() {
+  const modal = document.getElementById('modal-workspace');
+  if (modal) modal.style.display = 'none';
+}
+
+async function switchWorkspace(workspaceId) {
+  if (workspaceId === workspacesState.activeWorkspaceId) {
+    closeWorkspaceModal();
+    return;
+  }
+  const target = workspacesState.workspaces.find((ws) => ws.id === workspaceId);
+  if (!target) return;
+
+  if (projectTabs.some((t) => t.previewDirty)) {
+    const ok = window.confirm('B?n c? thay ??i ch?a l?u trong workspace hi?n t?i. V?n chuy?n workspace?');
+    if (!ok) return;
+  }
+
+  syncCurrentTabsIntoActiveWorkspace();
+  workspacesState.activeWorkspaceId = target.id;
+  saveWorkspacesToStorage();
+
+  const savedPaths = Array.isArray(target.openTabs)
+    ? target.openTabs.filter((p) => typeof p === 'string' && p.trim())
+    : [];
+  if (savedPaths.length > 0) {
+    projectTabs = savedPaths.map((p) => createTabState(p));
+    const idx = Math.min(Math.max(0, target.activeTabIndex || 0), projectTabs.length - 1);
+    activeTabId = projectTabs[idx].id;
+  } else {
+    const emptyTab = createTabState('');
+    projectTabs = [emptyTab];
+    activeTabId = emptyTab.id;
+  }
+
+  renderWorkspaceButton();
+  renderTabsBar();
+  syncUIToActiveTab();
+  closeWorkspaceModal();
+  void persistTabsState();
+
+  const activeTab = getActiveTab();
+  if (activeTab && activeTab.projectPath) {
+    await inspectWebProjectForTab(activeTab, activeTab.projectPath);
+  }
+}
+
+async function createWorkspace(rawName) {
+  const errEl = document.getElementById('workspace-modal-error');
+  const name = String(rawName || '').trim();
+  if (!name) {
+    if (errEl) errEl.textContent = 'Vui l?ng nh?p t?n workspace.';
+    return;
+  }
+  const dup = workspacesState.workspaces.some((ws) => ws.name.toLowerCase() === name.toLowerCase());
+  if (dup) {
+    if (errEl) errEl.textContent = `Workspace "${name}" ?? t?n t?i.`;
+    return;
+  }
+  if (errEl) errEl.textContent = '';
+
+  const ws = {
+    id: 'ws_' + Date.now(),
+    name,
+    openTabs: [],
+    activeTabIndex: 0,
+  };
+  workspacesState.workspaces.push(ws);
+  saveWorkspacesToStorage();
+  await switchWorkspace(ws.id);
+}
+
+async function deleteWorkspace(workspaceId) {
+  if (workspacesState.workspaces.length <= 1) return;
+  const target = workspacesState.workspaces.find((ws) => ws.id === workspaceId);
+  if (!target) return;
+  const ok = window.confirm(`X?a workspace "${target.name}"?`);
+  if (!ok) return;
+
+  const wasActive = workspacesState.activeWorkspaceId === workspaceId;
+  workspacesState.workspaces = workspacesState.workspaces.filter((ws) => ws.id !== workspaceId);
+  saveWorkspacesToStorage();
+
+  if (wasActive) {
+    const nextWs = workspacesState.workspaces[0];
+    workspacesState.activeWorkspaceId = '';
+    await switchWorkspace(nextWs.id);
+  } else {
+    renderWorkspaceModal();
+  }
+}
+
 async function persistTabsState() {
   try {
+    syncCurrentTabsIntoActiveWorkspace();
     const openTabs = projectTabs
       .map((t) => (t.projectPath || '').trim())
       .filter((p) => p !== '');
@@ -157,6 +420,12 @@ async function persistTabsState() {
   }
 }
 
+function clearTabDragIndicators() {
+  document.querySelectorAll('#project-tabs-list .project-tab').forEach((el) => {
+    el.classList.remove('drag-over-left', 'drag-over-right');
+  });
+}
+
 function renderTabsBar() {
   const listEl = document.getElementById('project-tabs-list');
   if (!listEl) return;
@@ -167,6 +436,8 @@ function renderTabsBar() {
     const tabDiv = document.createElement('div');
     tabDiv.className = `project-tab${tab.id === activeTabId ? ' active' : ''}${hasClose ? ' has-close' : ''}`;
     tabDiv.title = tab.projectPath || 'Empty project tab';
+    tabDiv.draggable = true;
+    tabDiv.dataset.tabId = tab.id;
 
     const titleSpan = document.createElement('span');
     titleSpan.className = 'project-tab-title';
@@ -179,6 +450,7 @@ function renderTabsBar() {
       closeBtn.className = 'project-tab-close';
       closeBtn.textContent = 'x';
       closeBtn.title = 'Close tab';
+      closeBtn.draggable = false;
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeTab(tab.id);
@@ -189,6 +461,62 @@ function renderTabsBar() {
     tabDiv.addEventListener('click', () => {
       switchToTab(tab.id);
     });
+
+    tabDiv.addEventListener('dragstart', (e) => {
+      if (e.target && e.target.closest && e.target.closest('.project-tab-close')) {
+        e.preventDefault();
+        return;
+      }
+      draggingTabId = tab.id;
+      tabDiv.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', tab.id);
+      }
+    });
+
+    tabDiv.addEventListener('dragover', (e) => {
+      if (!draggingTabId || draggingTabId === tab.id) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      clearTabDragIndicators();
+      const rect = tabDiv.getBoundingClientRect();
+      const insertAfter = e.clientX > rect.left + rect.width / 2;
+      tabDiv.classList.add(insertAfter ? 'drag-over-right' : 'drag-over-left');
+    });
+
+    tabDiv.addEventListener('dragleave', () => {
+      tabDiv.classList.remove('drag-over-left', 'drag-over-right');
+    });
+
+    tabDiv.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const sourceId = draggingTabId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+      const rect = tabDiv.getBoundingClientRect();
+      const insertAfter = e.clientX > rect.left + rect.width / 2;
+      clearTabDragIndicators();
+      if (!sourceId || sourceId === tab.id) return;
+
+      const fromIdx = projectTabs.findIndex((t) => t.id === sourceId);
+      if (fromIdx < 0) return;
+      const [movedTab] = projectTabs.splice(fromIdx, 1);
+      const targetIdx = projectTabs.findIndex((t) => t.id === tab.id);
+      if (targetIdx < 0) {
+        projectTabs.push(movedTab);
+      } else {
+        const destIdx = insertAfter ? targetIdx + 1 : targetIdx;
+        projectTabs.splice(destIdx, 0, movedTab);
+      }
+      renderTabsBar();
+      void persistTabsState();
+    });
+
+    tabDiv.addEventListener('dragend', () => {
+      draggingTabId = null;
+      tabDiv.classList.remove('dragging');
+      clearTabDragIndicators();
+    });
+
     listEl.appendChild(tabDiv);
   });
 }
@@ -261,7 +589,7 @@ async function resetAllConfiguration() {
   if (!tab?.inspection?.is_valid_directory || tab.configAction) return;
   const previewKey = tab.activePreviewKey;
   tab.configAction = true;
-  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-sync, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   const button = document.getElementById('btn-reset-all');
   button.textContent = 'Resetting...';
   try {
@@ -330,7 +658,7 @@ function renderFilePathRows(tab) {
     const javaCfgBadge = isJava
       ? '<span class="badge cfg-java-config-badge ' + (file.found ? (!file.needs_fix ? 'badge-green' : 'badge-yellow') : 'badge-gray') + '"' + (file.found ? '' : ' style="display:none;"') + '>' + (!file.needs_fix ? 'OK CONFIG' : 'NEED CONFIG') + '</span>'
       : '';
-    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'Cấu hình file portal theo PortalDomain hiện tại.') + '">' +
+    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'C?u h?nh file portal theo PortalDomain hi?n t?i.') + '">' +
       '<div class="cfg-section-header"><span>' + escapeHtml(name) + '</span><div class="legend-actions">' +
       '<button type="button" class="win95-btn btn-xs btn-cfg-single" data-config-key="' + key + '" title="Config ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Config</button>' +
       compileBtn +
@@ -959,6 +1287,8 @@ function syncUIToActiveTab() {
     const key = b.dataset.configKey;
     b.disabled = !hasValid || !!tab.configAction || (key?.startsWith('portal_') && !tab.inspection?.portal_files?.[Number(key.slice(7))]?.found);
   });
+  const syncDbBtn = document.getElementById('btn-sync-db-config');
+  if (syncDbBtn) syncDbBtn.disabled = !hasValid || !!tab.configAction;
 
   updateResetButtons(tab);
   syncProductionModeUI(tab);
@@ -1235,7 +1565,7 @@ async function applyAutoConfigForActiveTab(targetKey = null, triggerBtn = null) 
   const isSingle = !!targetKey;
   const btn = triggerBtn || document.getElementById('btn-auto-config');
   const origText = btn ? btn.textContent : '';
-  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-sync, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   try {
     const showAutoCompile = !targetKey;
     const portalPrompt = needsPortalJavaPrompt(tab, targetKey)
@@ -1350,7 +1680,7 @@ async function compileSingleJavaFile(targetKey, triggerBtn = null) {
   tab.configAction = true;
   const btn = triggerBtn;
   const origText = btn ? btn.textContent : 'Compile';
-  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-sync, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
   try {
     if (btn) btn.textContent = 'Compiling...';
     const res = await invoke('compile_portal_java_file', {
@@ -1380,6 +1710,119 @@ async function compileSingleJavaFile(targetKey, triggerBtn = null) {
     if (btn) btn.textContent = origText || 'Compile';
     tab.configAction = false;
     if (tab.id === activeTabId) syncUIToActiveTab();
+  }
+}
+
+async function syncDatabaseConfigToOpenTabs(triggerBtn = null) {
+  const activeTab = getActiveTab();
+  if (!activeTab || !activeTab.projectPath || activeTab.configAction) return;
+
+  activeTab.configAction = true;
+  const btn = triggerBtn || document.getElementById('btn-sync-db-config');
+  const origText = btn ? btn.textContent : 'Sync Config';
+  document.querySelectorAll('#btn-auto-config, #btn-reset-all, #left-config-pane .btn-cfg-single, #left-config-pane .btn-cfg-sync, #left-config-pane .btn-cfg-compile, #left-config-pane .btn-cfg-reset').forEach(button => { button.disabled = true; });
+
+  try {
+    if (btn) btn.textContent = 'Syncing...';
+    const srcDb = await invoke('inspect_database_config', { projectPath: activeTab.projectPath }).catch(() => activeTab.dbInfo);
+    const dbHost = String(
+      srcDb?.effective_server ||
+      document.getElementById('input-db-host')?.value ||
+      activeTab.inspection?.default_db_host ||
+      ''
+    ).trim();
+    const dbName = String(
+      srcDb?.database ||
+      document.getElementById('input-db-name')?.value ||
+      activeTab.inspection?.default_db_name ||
+      ''
+    ).trim();
+    const dbUser = String(
+      srcDb?.user ||
+      document.getElementById('input-db-user')?.value ||
+      activeTab.inspection?.default_db_user ||
+      ''
+    ).trim();
+    const dbPassword = (srcDb?.password !== undefined && srcDb?.password !== null)
+      ? String(srcDb.password)
+      : (document.getElementById('input-db-password')?.value ?? activeTab.inspection?.default_db_password ?? '');
+
+    if (!dbHost || !dbName || !dbUser) {
+      showAlert(
+        'Sync Database Config',
+        'Project hi?n t?i thi?u th?ng tin Server, Database ho?c User ?? ??ng b? sang c?c project kh?c.',
+        '[!]'
+      );
+      return;
+    }
+
+    const openTabs = projectTabs.filter((t) => t && (t.projectPath || '').trim());
+    const results = [];
+    let hasError = false;
+
+    for (const targetTab of openTabs) {
+      const label = getFolderLeafName(targetTab.projectPath) || targetTab.projectPath;
+      try {
+        if (targetTab.inspection) {
+          await captureConfigBaselines(targetTab, 'database_properties');
+        }
+        const res = await invoke('run_web_auto_config', {
+          req: {
+            project_path: targetTab.projectPath,
+            target_key: 'database_properties',
+            db_host: dbHost,
+            db_name: dbName,
+            db_user: dbUser,
+            db_password: dbPassword,
+          },
+        });
+        targetTab.inspection = res.inspection;
+        await refreshConfigurationContents(targetTab);
+        targetTab.dbInfo = await invoke('inspect_database_config', { projectPath: targetTab.projectPath }).catch(() => targetTab.dbInfo);
+        targetTab.dbConnSeq = (targetTab.dbConnSeq || 0) + 1;
+        targetTab.dbConnStatus = 'idle';
+        targetTab.dbConnMessage = '';
+        if (!res.inspection?.database_properties?.found) {
+          results.push(`- ${label}: Missing database.properties`);
+          hasError = true;
+        } else if (res.success === false) {
+          results.push(`- ${label}: ${res.message || 'Failed'}`);
+          hasError = true;
+        } else {
+          results.push(`- ${label}: OK (${dbHost} / ${dbName} / ${dbUser})`);
+        }
+      } catch (err) {
+        hasError = true;
+        results.push(`- ${label}: Error - ${err}`);
+      }
+    }
+
+    if (activeTab.id === activeTabId) {
+      syncUIToActiveTab();
+      if (activeTab.activePreviewKey === 'database_properties') {
+        await loadPreviewFileForTab(activeTab, 'database_properties');
+      }
+    }
+    if (activeTab.dbInfo && activeTab.dbInfo.found && activeTab.dbInfo.effective_server) {
+      await autoTestDatabaseForTab(activeTab);
+    }
+
+    const summary = `?? ??ng b? database.properties (${dbHost} / ${dbName} / ${dbUser}) sang ${openTabs.length} project ?ang m?:\n${results.join('\n')}`;
+    activeTab.footerStatus = `Sync DB Complete (${openTabs.length} tab, ${formatCurrentTime()})`;
+    appendTabLog(activeTab, summary);
+    if (activeTab.id === activeTabId) renderFooterUI(activeTab);
+    showAlert(
+      'Sync Database Config',
+      escapeHtml(summary).replace(/\n/g, '<br>'),
+      hasError ? '[!]' : '[OK]'
+    );
+  } catch (err) {
+    appendTabLog(activeTab, `Sync DB Error: ${err}`);
+    showAlert('Sync Database Config Error', escapeHtml(String(err)), '[X]');
+  } finally {
+    if (btn) btn.textContent = origText || 'Sync Config';
+    activeTab.configAction = false;
+    if (activeTab.id === activeTabId) syncUIToActiveTab();
   }
 }
 
@@ -2128,7 +2571,7 @@ function updatePortForwardLink() {
   const link = document.getElementById('pubip-pf-external-link');
   const endpoint = publicIpTomcatEndpoint;
   const url = endpoint && valid ? endpoint.protocol + '//' + endpoint.hostname + ':' + port : '';
-  link.textContent = url || (endpoint ? 'Nhập cổng nhận hợp lệ (1-65535)' : 'Chưa có thông tin Tomcat');
+  link.textContent = url || (endpoint ? 'Nh?p c?ng nh?n h?p l? (1-65535)' : 'Ch?a c? th?ng tin Tomcat');
   link.dataset.url = url;
   link.setAttribute('aria-disabled', String(!url || publicIpLoading));
   document.getElementById('modal-btn-add-pf').disabled = publicIpLoading || !url || port === Number(endpoint?.port);
@@ -2368,6 +2811,12 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (key) void compileSingleJavaFile(key, compileBtn);
       return;
     }
+    const syncBtn = e.target.closest ? e.target.closest('.btn-cfg-sync') : null;
+    if (syncBtn) {
+      e.stopPropagation();
+      void syncDatabaseConfigToOpenTabs(syncBtn);
+      return;
+    }
     const cfgBtn = e.target.closest ? e.target.closest('.btn-cfg-single') : null;
     if (!cfgBtn) return;
     e.stopPropagation();
@@ -2494,7 +2943,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const connectAddress = publicIpTomcatEndpoint?.hostname || '';
     const connectPort = Number(publicIpTomcatEndpoint?.port || 0);
     if (!connectAddress || !Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535 || !connectPort || listenPort === connectPort) {
-      showAlert('Port Forward', 'Chọn cổng nhận hợp lệ (1-65535) khác cổng Tomcat; IP và cổng đích lấy từ Apache Tomcat.', '[!]');
+      showAlert('Port Forward', 'Ch?n c?ng nh?n h?p l? (1-65535) kh?c c?ng Tomcat; IP v? c?ng ??ch l?y t? Apache Tomcat.', '[!]');
       return;
     }
     void runNetworkHelperAction(
@@ -2982,7 +3431,28 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // Load persisted history & tabs
+  // Workspace modal listeners
+  const wsBtn = document.getElementById('btn-workspace-switcher');
+  if (wsBtn) wsBtn.addEventListener('click', openWorkspaceModal);
+  const wsCloseX = document.getElementById('btn-close-modal-workspace');
+  if (wsCloseX) wsCloseX.addEventListener('click', closeWorkspaceModal);
+  const wsCloseBtn = document.getElementById('modal-btn-close-workspace');
+  if (wsCloseBtn) wsCloseBtn.addEventListener('click', closeWorkspaceModal);
+  const wsCreateBtn = document.getElementById('btn-create-workspace');
+  const wsInput = document.getElementById('input-new-workspace-name');
+  if (wsCreateBtn && wsInput) {
+    wsCreateBtn.addEventListener('click', () => {
+      void createWorkspace(wsInput.value);
+    });
+    wsInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void createWorkspace(wsInput.value);
+      }
+    });
+  }
+
+  // Load persisted history, workspaces & tabs
   void detectJavaForTab(getActiveTab());
   void detectAntForTab(getActiveTab());
   try {
@@ -2990,20 +3460,29 @@ window.addEventListener('DOMContentLoaded', async () => {
     selectedTomcatPath = settings?.tomcat_root || null;
     historyListCache = (settings && settings.history) || [];
     const savedTabs = (settings && settings.open_tabs) || [];
-    if (savedTabs.length > 0) {
-      projectTabs = savedTabs.map((p) => createTabState(p));
-      const idx = Math.min(settings.active_tab_index || 0, projectTabs.length - 1);
+    const fallbackTabs = savedTabs.length > 0
+      ? savedTabs
+      : (settings && settings.last_project ? [settings.last_project] : []);
+    loadWorkspacesFromStorage(fallbackTabs, settings?.active_tab_index || 0);
+    renderWorkspaceButton();
+    const activeWs = getActiveWorkspace();
+    const wsTabs = (activeWs && Array.isArray(activeWs.openTabs) ? activeWs.openTabs : []).filter((p) => p && p.trim());
+    if (wsTabs.length > 0) {
+      projectTabs = wsTabs.map((p) => createTabState(p));
+      const idx = Math.min(Math.max(0, activeWs?.activeTabIndex || 0), projectTabs.length - 1);
       activeTabId = projectTabs[idx].id;
       renderTabsBar();
       syncUIToActiveTab();
       await inspectWebProjectForTab(projectTabs[idx], projectTabs[idx].projectPath);
-    } else if (settings && settings.last_project) {
-      await openOrSwitchProject(settings.last_project);
     } else {
+      renderTabsBar();
       syncUIToActiveTab();
     }
   } catch (err) {
     console.error('Failed to load initial settings:', err);
+    loadWorkspacesFromStorage([], 0);
+    renderWorkspaceButton();
+    renderTabsBar();
     syncUIToActiveTab();
   }
 });

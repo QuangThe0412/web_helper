@@ -179,10 +179,128 @@ body {
   background-color: rgba(204, 0, 0, 0.25);
 }
 
+.btn-workspace-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px !important;
+  min-height: 22px !important;
+  max-width: 170px;
+  padding: 0 8px !important;
+  margin-bottom: 1px;
+  font-weight: bold;
+  color: #000080;
+  flex-shrink: 0;
+}
+
+.workspace-name-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-arrow {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.project-tab.dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.project-tab.drag-over-left {
+  box-shadow: inset 3px 0 0 #000080, inset 1px 1px #dfdfdf;
+}
+
+.project-tab.drag-over-right {
+  box-shadow: inset -3px 0 0 #000080, inset 1px 1px #dfdfdf;
+}
+
 .btn-add-tab {
   height: 21px !important;
   min-height: 21px !important;
   margin-bottom: 2px;
+  flex-shrink: 0;
+}
+
+/* Workspace Modal */
+.workspace-create-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.workspace-create-row .cfg-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.workspace-modal-error {
+  color: #b00020;
+  font-size: 11px;
+  min-height: 14px;
+  margin: 4px 0 6px;
+}
+
+.workspace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 2px inset #ffffff;
+  background-color: #ffffff;
+  padding: 4px;
+}
+
+.workspace-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid #d0d0d0;
+  background-color: #f4f4f4;
+  cursor: pointer;
+}
+
+.workspace-item-row:hover {
+  background-color: #e8eef7;
+}
+
+.workspace-item-row.active {
+  background-color: #dde6f7;
+  border-color: #000080;
+}
+
+.workspace-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.workspace-item-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: bold;
+  color: #000000;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-item-meta {
+  font-size: 10px;
+  color: #555555;
+}
+
+.workspace-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex-shrink: 0;
 }
 
