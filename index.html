@@ -304,16 +304,16 @@
             placeholder="Select a Web project directory above to inspect and edit configuration files."></textarea>
         </div>
         <div class="preview-text-toolbar">
-          <label for="preview-font">Font:</label>
-          <select id="preview-font" title="Font hi&#x1EC3;n th&#x1ECB; ti&#x1EBF;ng Nh&#x1EAD;t; kh&#xF4;ng thay &#x111;&#x1ED5;i encoding hay n&#x1ED9;i dung file.">
-            <option value="ms-gothic">MS Gothic</option>
-            <option value="yu-gothic">Yu Gothic</option>
-            <option value="meiryo">Meiryo</option>
-            <option value="consolas">Consolas</option>
-          </select>
-          <span
-            title="T&#x1EF1; nh&#x1EAD;n di&#x1EC7;n UTF-8/BOM ho&#x1EB7;c MS932 (Windows-31J/Shift-JIS). Khi Save gi&#x1EEF; encoding c&#x1EE7;a file; k&#xFD; t&#x1EF1; kh&#xF4;ng bi&#x1EC3;u di&#x1EC5;n &#x111;&#x1B0;&#x1EE3;c s&#x1EBD; b&#xE1;o l&#x1ED7;i.">Encoding:
-            Auto - UTF-8 / MS932 (Shift-JIS)</span>
+          <span class="preview-encoding-label">Encoding:</span>
+          <div id="preview-encoding-buttons" class="preview-encoding-buttons">
+            <button type="button" class="win95-btn btn-xs btn-file-encoding" data-encoding="utf-8" disabled
+              title="Convert file to UTF-8">UTF-8</button>
+            <button type="button" class="win95-btn btn-xs btn-file-encoding" data-encoding="shift-jis" disabled
+              title="Convert file to Shift-JIS">Shift-JIS</button>
+            <button type="button" class="win95-btn btn-xs btn-file-encoding" data-encoding="ms932" disabled
+              title="Convert file to MS932">MS932</button>
+          </div>
+          <span id="preview-encoding-current" class="preview-encoding-current">Detected: -</span>
         </div>
         <div id="config-checklist-resizer" role="separator" tabindex="0" aria-label="Resize configuration status"
           aria-orientation="horizontal" aria-controls="config-checklist" aria-valuemin="64" aria-valuenow="150"

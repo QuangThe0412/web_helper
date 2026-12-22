@@ -1707,6 +1707,9 @@ body {
 .port-forward-form button { grid-column: 2; justify-self: start; }
 
 .preview-text-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 5px 8px; flex: 0 0 auto; border-top: 1px solid #aaa; font-size: 11px; }
-.preview-text-toolbar select { min-width: 125px; height: 24px; }
+.preview-encoding-label { font-weight: bold; color: #222; }
+.preview-encoding-buttons { display: inline-flex; align-items: center; gap: 4px; }
+.btn-file-encoding.is-current-encoding { font-weight: bold; color: #000080 !important; box-shadow: inset 1px 1px #808080, inset -1px -1px #ffffff; background: #e8eef7; }
+.preview-encoding-current { color: #444; margin-left: 2px; }
 .preview-text-toolbar span { color: #444; }
 #code-editor-textarea, #diff-content { font-family: var(--preview-font, "MS Gothic", "Yu Gothic", Meiryo, monospace); }

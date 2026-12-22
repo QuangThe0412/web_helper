@@ -1601,7 +1601,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let mut missing_lib_jars = Vec::new();
     let mut has_web_app_container = false;
     let classpath_file = if cp_pb.is_file() {
-        let (cur_rt, existing_refs, has_ext_tc, web_app_con) =
+        let (cur_rt, existing_refs, _has_ext_tc, web_app_con) =
             parse_classpath_tomcat_and_libs(&cp_pb);
         has_web_app_container = web_app_con;
         current_tomcat_runtime = cur_rt.clone();
@@ -1612,7 +1612,7 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
                 missing_lib_jars.push(jar.clone());
             }
         }
-        let needs_fix = has_ext_tc;
+        let needs_fix = false;
         let libs_summary = if has_web_app_container {
             format!(
                 "{} JAR(s) via Web App Libraries container",
@@ -1621,25 +1621,13 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
         } else {
             format!("{} JAR(s) in WEB-INF/lib", web_lib_jar_count)
         };
-        let detail = if needs_fix {
-            format!(
-                "Tomcat: {} | {}",
-                cur_rt.as_deref().unwrap_or("(none)"),
-                libs_summary
-            )
-        } else {
-            format!(
-                "Tomcat runtime (manual review): {} | {}",
-                cur_rt.as_deref().unwrap_or("(none)"),
-                libs_summary
-            )
-        };
+        let detail = libs_summary;
         WebConfigFileStatus {
             found: true,
             path: Some(format_display_windows_path(&cp_pb)),
             expected_path: exp_cp_path,
             needs_fix,
-            status: if needs_fix { "NEEDS FIX" } else { "OK" }.to_string(),
+            status: "OK".to_string(),
             detail,
         }
     } else {
@@ -2155,7 +2143,7 @@ fn update_propertie_location_file(
 fn update_classpath_file(
     cp_file: &Path,
     base_proj: &Path,
-    tomcat_root: Option<&str>,
+    _tomcat_root: Option<&str>,
     _target_runtime_name: &str,
     sync_web_lib_jars: bool,
 ) -> Result<(bool, usize), String> {
@@ -2177,38 +2165,14 @@ fn update_classpath_file(
     let mut out_lines = Vec::new();
     let mut changed = false;
     let mut existing_refs = HashSet::new();
-    let clean_tomcat_slash = tomcat_root
-        .map(|s| normalize_slash_trim(s))
-        .filter(|s| !s.is_empty());
 
     for raw_line in content.lines() {
-        let mut line = raw_line.to_string();
         if let Some(p_idx) = raw_line.find("path=\"") {
             let start_q = p_idx + "path=\"".len();
             if let Some(end_rel) = raw_line[start_q..].find('"') {
                 let old_path = &raw_line[start_q..start_q + end_rel];
                 if raw_line.contains("kind=\"lib\"") {
                     let old_norm = old_path.replace('\\', "/").to_lowercase();
-                    if old_norm.contains("tomcat") && Path::new(old_path).is_absolute() {
-                        if let (Some(tc_slash), Some(jar_fname)) = (
-                            clean_tomcat_slash.as_deref(),
-                            Path::new(old_path).file_name().and_then(|n| n.to_str()),
-                        ) {
-                            let local_tc_jar = Path::new(tc_slash).join("lib").join(jar_fname);
-                            if local_tc_jar.is_file() {
-                                let desired_jar = format!("{}/lib/{}", tc_slash, jar_fname);
-                                if old_path.replace('\\', "/") != desired_jar {
-                                    line = format!(
-                                        "{}{}{}",
-                                        &raw_line[..start_q],
-                                        desired_jar,
-                                        &raw_line[start_q + end_rel..]
-                                    );
-                                    changed = true;
-                                }
-                            }
-                        }
-                    }
                     existing_refs.insert(old_norm.clone());
                     if let Some(fname) = Path::new(&old_norm).file_name().and_then(|n| n.to_str()) {
                         existing_refs.insert(fname.to_string());
@@ -2216,7 +2180,7 @@ fn update_classpath_file(
                 }
             }
         }
-        out_lines.push(line);
+        out_lines.push(raw_line.to_string());
     }
 
     let mut additions = Vec::new();

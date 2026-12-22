@@ -96,6 +96,7 @@ function createTabState(projectPath = '') {
     previewEditable: false,
     previewDirty: false,
     previewTruncatedInfo: '',
+    previewEncoding: null,
     activityLogs: [],
     footerStatus: 'Ready',
     runMode: 'dev',
@@ -1035,6 +1036,7 @@ async function loadPreviewFileForTab(tab, key) {
   tab.activePreviewKey = key || 'database_properties';
   tab.previewDirty = false;
   tab.previewTruncatedInfo = '';
+  tab.previewEncoding = null;
 
   if (tab.activePreviewKey === 'activity_log') {
     tab.previewFilePath = '';
@@ -1085,6 +1087,7 @@ async function loadPreviewFileForTab(tab, key) {
 
   try {
     const content = await invoke('read_text_file', { path: st.path });
+    const detectedEncoding = await invoke('detect_file_encoding', { path: st.path }).catch(() => null);
     rememberOriginalContent(tab, st.path, content);
     updateResetButtons(tab);
     tab.configContents ||= {};
@@ -1092,6 +1095,7 @@ async function loadPreviewFileForTab(tab, key) {
     tab.previewOriginalContent = content;
     tab.previewDraftContent = content;
     tab.previewContent = content;
+    tab.previewEncoding = detectedEncoding;
     tab.previewEditable = true;
   } catch (err) {
     tab.previewEditable = false;
@@ -1104,10 +1108,84 @@ async function loadPreviewFileForTab(tab, key) {
   }
 }
 
+function encodingDisplayLabel(encoding) {
+  if (encoding === 'utf-8') return 'UTF-8';
+  if (encoding === 'shift-jis') return 'Shift-JIS';
+  if (encoding === 'ms932') return 'MS932';
+  return '-';
+}
+
+function renderEncodingToolbar(tab) {
+  const statusEl = document.getElementById('preview-encoding-current');
+  const canConvert = !!(
+    tab &&
+    tab.previewEditable &&
+    tab.previewFilePath &&
+    tab.activePreviewKey !== 'activity_log' &&
+    tab.activePreviewKey !== 'stclib_app_log'
+  );
+  if (statusEl) {
+    statusEl.textContent = canConvert
+      ? `Detected: ${encodingDisplayLabel(tab.previewEncoding)}`
+      : 'Detected: -';
+  }
+  document.querySelectorAll('#preview-encoding-buttons .btn-file-encoding').forEach((btn) => {
+    const enc = btn.dataset.encoding;
+    const isCurrent = canConvert && enc === tab.previewEncoding;
+    btn.classList.toggle('is-current-encoding', isCurrent);
+    btn.disabled = !canConvert || isCurrent || !!tab.configAction;
+  });
+}
+
+async function convertActiveFileEncoding(targetEncoding, triggerBtn = null) {
+  const tab = getActiveTab();
+  if (
+    !tab ||
+    !tab.previewEditable ||
+    !tab.previewFilePath ||
+    tab.activePreviewKey === 'activity_log' ||
+    tab.activePreviewKey === 'stclib_app_log' ||
+    tab.configAction
+  ) {
+    return;
+  }
+  if (!targetEncoding || targetEncoding === tab.previewEncoding) return;
+
+  tab.configAction = true;
+  const origText = triggerBtn ? triggerBtn.textContent : encodingDisplayLabel(targetEncoding);
+  renderEncodingToolbar(tab);
+  try {
+    if (triggerBtn) triggerBtn.textContent = 'Converting...';
+    const converted = await invoke('convert_file_encoding', {
+      path: tab.previewFilePath,
+      targetEncoding,
+      content: tab.previewDraftContent,
+    });
+    const label = encodingDisplayLabel(converted);
+    await loadPreviewFileForTab(tab, tab.activePreviewKey);
+    tab.footerStatus = `Converted to ${label} (${formatCurrentTime()})`;
+    appendTabLog(tab, `Converted '${tab.previewFilePath}' to ${label}`);
+    if (tab.id === activeTabId) renderFooterUI(tab);
+    showAlert(
+      'Convert Encoding',
+      escapeHtml(`Converted file to ${label}:\n${tab.previewFilePath}`).replace(/\n/g, '<br>'),
+      '[OK]'
+    );
+  } catch (err) {
+    appendTabLog(tab, `Convert Encoding Error: ${err}`);
+    showAlert('Convert Encoding Error', escapeHtml(String(err)), '[X]');
+  } finally {
+    if (triggerBtn) triggerBtn.textContent = origText;
+    tab.configAction = false;
+    if (tab.id === activeTabId) renderEncodingToolbar(tab);
+  }
+}
+
 function updateSaveReloadButtonsState(tab) {
   renderConfigChecklist(tab?.inspection, tab?.activePreviewKey, tab?.previewDraftContent, tab);
   renderConfigurationBadges(tab);
   renderEditorHighlights(tab);
+  renderEncodingToolbar(tab);
   const titleEl = document.getElementById('preview-pane-title');
   const saveBtn = document.getElementById('btn-save-active-file');
   const openLogBtn = document.getElementById('btn-open-stc-applog');
@@ -3430,6 +3508,17 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
     });
   });
+
+  // Encoding convert buttons listeners
+  const encBtnsWrap = document.getElementById('preview-encoding-buttons');
+  if (encBtnsWrap) {
+    encBtnsWrap.addEventListener('click', (e) => {
+      const btn = e.target.closest ? e.target.closest('.btn-file-encoding') : null;
+      if (!btn || btn.disabled) return;
+      const enc = btn.dataset.encoding;
+      if (enc) void convertActiveFileEncoding(enc, btn);
+    });
+  }
 
   // Workspace modal listeners
   const wsBtn = document.getElementById('btn-workspace-switcher');

@@ -266,3 +266,125 @@ pub fn unescape_properties_value(val: &str) -> String {
 
     out
 }
+
+/// Detect whether raw file bytes are best labeled as `"utf-8"`, `"shift-jis"`, or `"ms932"`.
+pub fn detect_file_encoding_label(bytes: &[u8], file_name: &str) -> &'static str {
+    let (decoded, enc) = detect_and_decode_text(bytes);
+    let lower_name = file_name.to_lowercase();
+    if lower_name.ends_with(".xml") || lower_name == ".classpath" {
+        let head: String = decoded.chars().take(512).collect();
+        let lower = head.to_lowercase();
+        if let Some(decl_start) = lower.find("<?xml") {
+            if let Some(decl_rel_end) = lower[decl_start..].find("?>") {
+                let decl = &lower[decl_start..decl_start + decl_rel_end];
+                if decl.contains("ms932")
+                    || decl.contains("windows-31j")
+                    || decl.contains("cp932")
+                {
+                    return "ms932";
+                }
+                if decl.contains("shift_jis") || decl.contains("shift-jis") {
+                    return "shift-jis";
+                }
+                if decl.contains("utf-8") || decl.contains("utf8") {
+                    return "utf-8";
+                }
+            }
+        }
+    }
+
+    match enc {
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom => "utf-8",
+        TextEncoding::ShiftJis => {
+            if has_ms932_extension_bytes(bytes) {
+                "ms932"
+            } else {
+                "shift-jis"
+            }
+        }
+    }
+}
+
+fn has_ms932_extension_bytes(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let lead = bytes[i];
+        let is_lead = (0x81..=0x9F).contains(&lead) || (0xE0..=0xFC).contains(&lead);
+        if is_lead && i + 1 < bytes.len() {
+            let trail = bytes[i + 1];
+            let valid_trail = (0x40..=0xFC).contains(&trail) && trail != 0x7F;
+            if valid_trail {
+                if lead == 0x87 || (0xED..=0xEE).contains(&lead) || (0xFA..=0xFC).contains(&lead) {
+                    return true;
+                }
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Update `encoding="..."` inside an XML prolog (`<?xml ... ?>`) to match target label.
+pub fn update_xml_encoding_prolog(text: &str, target_label: &str) -> String {
+    let xml_enc = match target_label {
+        "ms932" => "MS932",
+        "shift-jis" => "Shift_JIS",
+        _ => "UTF-8",
+    };
+
+    let head_bytes = text.len().min(512);
+    let mut end = head_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &text[..end];
+    let head_lower = head.to_lowercase();
+    let Some(decl_start) = head_lower.find("<?xml") else {
+        return text.to_string();
+    };
+    let Some(decl_rel_end) = head_lower[decl_start..].find("?>") else {
+        return text.to_string();
+    };
+    let decl_end = decl_start + decl_rel_end;
+    let decl_bytes = text.as_bytes();
+
+    // Find ASCII "encoding" case-insensitively within decl_start..decl_end
+    let needle = b"encoding";
+    let mut pos = decl_start;
+    while pos + needle.len() <= decl_end {
+        if decl_bytes[pos..pos + needle.len()].eq_ignore_ascii_case(needle) {
+            let mut cursor = pos + needle.len();
+            while cursor < decl_end && (decl_bytes[cursor] == b' ' || decl_bytes[cursor] == b'\t') {
+                cursor += 1;
+            }
+            if cursor < decl_end && decl_bytes[cursor] == b'=' {
+                cursor += 1;
+                while cursor < decl_end
+                    && (decl_bytes[cursor] == b' ' || decl_bytes[cursor] == b'\t')
+                {
+                    cursor += 1;
+                }
+                if cursor < decl_end && (decl_bytes[cursor] == b'"' || decl_bytes[cursor] == b'\'') {
+                    let quote = decl_bytes[cursor];
+                    let val_start = cursor + 1;
+                    if let Some(rel_close) = decl_bytes[val_start..decl_end]
+                        .iter()
+                        .position(|&b| b == quote)
+                    {
+                        let val_end = val_start + rel_close;
+                        let mut out = String::with_capacity(text.len() + 16);
+                        out.push_str(&text[..val_start]);
+                        out.push_str(xml_enc);
+                        out.push_str(&text[val_end..]);
+                        return out;
+                    }
+                }
+            }
+        }
+        pos += 1;
+    }
+
+    text.to_string()
+}

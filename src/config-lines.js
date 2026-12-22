@@ -39,7 +39,7 @@ export function configurationLines(path, content) {
         if (propertyDir && /<\/param-value>/i.test(line)) propertyDir = false;
         break;
       case '.classpath':
-        match = /org\.eclipse\.jst\.server\.core\.container|runtimeTarget|j2ee\.internal\.(web|module)\.container|WEB-INF[\\/]lib|<\/classpath>/i.test(line);
+        match = /j2ee\.internal\.(web|module)\.container|WEB-INF[\\/]lib|<\/classpath>/i.test(line);
         break;
       case '.project':
         match = /<\/?natures>|jsNature/.test(line);

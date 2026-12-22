@@ -6,6 +6,11 @@ const fonts = {
 };
 export function setupPreviewFont(refresh) {
   const selector = document.getElementById('preview-font');
+  if (!selector) {
+    document.documentElement.style.setProperty('--preview-font', fonts['ms-gothic']);
+    refresh();
+    return;
+  }
   let saved = 'ms-gothic';
   try { saved = localStorage.getItem('web-helper.preview-font') || saved; } catch { /* Use the Japanese default. */ }
   selector.value = fonts[saved] ? saved : 'ms-gothic';

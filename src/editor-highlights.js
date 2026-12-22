@@ -14,7 +14,6 @@ export function configurationLineStates(tab, content) {
   }
   const name = (tab.previewFilePath || '').split(/[\\/]/).pop().toLowerCase();
   for (const line of configurationLines(tab.previewFilePath, content)) {
-    if (name === '.classpath' && /org\.eclipse\.jst\.server\.core\.container|runtimeTarget/.test(content.split('\n')[line])) { states.set(line, false); continue; }
     if (states.has(line)) continue;
     if (name === '.project' || name === '.classpath') states.set(line, checks.length > 0 && checks.every(check => check.ok));
     else if (/^ssoclie|^ssoserver/.test(name) && /ContextPath\s*[,=:]/i.test(content.split('\n')[line])) states.set(line, false);

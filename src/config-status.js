@@ -102,17 +102,6 @@ export function configurationChecks(inspection, key, content = '') {
     const xml = content.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, ' '));
     const xmlLines = xml.split(/\r?\n/);
     checks.push({ lines: xmlLines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.web.container') ? [index] : []), label: 'Web app library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.web.container'), detail: 'org.eclipse.jst.j2ee.internal.web.container' });
-    const runtimeLines = xmlLines.flatMap((line, index) => /org\.eclipse\.jst\.server\.core\.container|runtimeTarget/.test(line) ? [index] : []);
-    if (runtimeLines.length) {
-      checks.push({
-        lines: runtimeLines,
-        label: 'Tomcat runtime container',
-        ok: true,
-        warning: true,
-        status: 'NOTE WARNING',
-        detail: 'Highlighted for manual review only (not auto-configured).'
-      });
-    }
     if (inspection.project_name?.toLowerCase().includes('portal')) {
       checks.push({ lines: xmlLines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.module.container') ? [index] : []), label: 'Module library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.module.container'), detail: 'org.eclipse.jst.j2ee.internal.module.container' });
       for (const jar of inspection.missing_lib_jars || []) if (!xml.includes(jar)) checks.push({ label: 'Library: ' + jar, ok: false, detail: 'Missing classpath entry.' });
@@ -120,8 +109,7 @@ export function configurationChecks(inspection, key, content = '') {
     for (const [index, line] of xmlLines.entries()) {
       if (!/kind="lib"/.test(line)) continue;
       const path = line.match(/path="([^"]+)"/)?.[1];
-      const external = path && /tomcat/i.test(path) && /^(?:[a-z]:|[\\/])/i.test(path);
-      if (path) checks.push({ lines: [index], label: 'Library: ' + path, ok: !external, detail: external ? 'Remove external Tomcat library.' : 'Classpath entry present.' });
+      if (path) checks.push({ lines: [index], label: 'Library: ' + path, ok: true, detail: 'Classpath entry present.' });
     }
   } else if (entry.name.toLowerCase().endsWith('.java')) {
     const authority = domain.replace(/^https?:\/\//, '');

@@ -458,6 +458,76 @@ async fn save_text_file(path: String, content: String) -> Result<String, String>
 }
 
 #[tauri::command]
+async fn detect_file_encoding(path: String) -> Result<String, String> {
+    let clean = path.trim().trim_matches('"').replace('/', "\\");
+    let p = Path::new(&clean);
+    if !p.is_file() {
+        return Err(format!("File does not exist: {}", clean));
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("Failed to read '{}': {}", clean, e))?;
+    let file_name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(modules::encoding::detect_file_encoding_label(&bytes, &file_name).to_string())
+}
+
+#[tauri::command]
+async fn convert_file_encoding(
+    path: String,
+    target_encoding: String,
+    content: Option<String>,
+) -> Result<String, String> {
+    let normalized_target = match target_encoding.trim().to_lowercase().as_str() {
+        "utf-8" | "utf8" => "utf-8",
+        "shift-jis" | "shift_jis" | "sjis" => "shift-jis",
+        "ms932" | "cp932" | "windows-31j" => "ms932",
+        other => {
+            return Err(format!(
+                "Unsupported encoding '{}'. Supported: UTF-8, Shift-JIS, MS932.",
+                other
+            ));
+        }
+    };
+
+    let clean = path.trim().trim_matches('"').replace('/', "\\");
+    let p = Path::new(&clean);
+    if !p.is_file() {
+        return Err(format!("File does not exist: {}", clean));
+    }
+
+    let text = match content {
+        Some(c) => c,
+        None => {
+            let existing_bytes =
+                std::fs::read(p).map_err(|e| format!("Failed to read '{}': {}", clean, e))?;
+            modules::encoding::detect_and_decode_text(&existing_bytes).0
+        }
+    };
+
+    let lower_name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let final_text = if lower_name.ends_with(".xml") || lower_name == ".classpath" {
+        modules::encoding::update_xml_encoding_prolog(&text, normalized_target)
+    } else {
+        text
+    };
+
+    let target_enc = match normalized_target {
+        "utf-8" => modules::encoding::TextEncoding::Utf8,
+        _ => modules::encoding::TextEncoding::ShiftJis,
+    };
+    let encoded = modules::encoding::encode_text(&final_text, target_enc)
+        .map_err(|e| format!("Failed to convert '{}' to {}: {}", clean, normalized_target, e))?;
+
+    modules::config_backup::capture(p)?;
+    std::fs::write(p, encoded).map_err(|e| format!("Failed to write '{}': {}", clean, e))?;
+    Ok(normalized_target.to_string())
+}
+
+#[tauri::command]
 async fn read_log_file(path: String) -> Result<LogFileReadResult, String> {
     let clean = path.trim().trim_matches('"').replace('/', "\\");
     let p = Path::new(&clean);
@@ -614,6 +684,8 @@ pub fn run() {
             modules::config_backup::reset_config_file,
             modules::config_backup::clean_config_classes,
             save_text_file,
+            detect_file_encoding,
+            convert_file_encoding,
             read_log_file,
             open_file_in_text_editor,
             open_path_in_explorer,
