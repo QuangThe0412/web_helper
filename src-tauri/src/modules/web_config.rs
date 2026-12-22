@@ -816,32 +816,126 @@ fn check_log4j_needs_fix(log4j_file: &Path, project_slash: &str) -> (bool, Strin
     }
 }
 
-pub fn extract_web_xml_property_dir(web_xml_file: &Path) -> Option<String> {
-    let bytes = fs::read(web_xml_file).ok()?;
-    let (text, _) = detect_and_decode_text(&bytes);
-    let lower = text.to_lowercase();
+fn xml_comment_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = text[cursor..].find("<!--") {
+        let start = cursor + rel;
+        let search_end = start + 4;
+        if let Some(end_rel) = text[search_end..].find("-->") {
+            let end = search_end + end_rel + 3;
+            ranges.push((start, end));
+            cursor = end;
+        } else {
+            ranges.push((start, text.len()));
+            break;
+        }
+    }
+    ranges
+}
 
+fn is_inside_ranges(pos: usize, ranges: &[(usize, usize)]) -> bool {
+    ranges.iter().any(|&(start, end)| pos >= start && pos < end)
+}
+
+fn mask_xml_comments(text: &str) -> String {
+    let ranges = xml_comment_ranges(text);
+    if ranges.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in ranges {
+        out.push_str(&text[cursor..start]);
+        for ch in text[start..end].chars() {
+            if ch == '\n' || ch == '\r' {
+                out.push(ch);
+            } else {
+                out.push(' ');
+            }
+        }
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn find_ascii_icase(haystack: &str, needle_lower: &str, from: usize) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || from >= h.len() || n.len() > h.len() - from {
+        return None;
+    }
+    let limit = h.len() - n.len();
+    for i in from..=limit {
+        if h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_uncommented_ascii_icase(
+    haystack: &str,
+    needle_lower: &str,
+    from: usize,
+    comments: &[(usize, usize)],
+) -> Option<usize> {
+    let mut cursor = from;
+    while let Some(pos) = find_ascii_icase(haystack, needle_lower, cursor) {
+        if !is_inside_ranges(pos, comments) {
+            return Some(pos);
+        }
+        cursor = pos + needle_lower.len();
+    }
+    None
+}
+
+fn extract_web_xml_property_dir_from_text(text: &str) -> Option<String> {
+    let comments = xml_comment_ranges(text);
     let mut search_from = 0usize;
-    while let Some(rel) = lower[search_from..].find("property-dir") {
-        let pos = search_from + rel;
-        let before = &lower[..pos];
-        let after = &text[pos..];
+    while let Some(pos) =
+        find_uncommented_ascii_icase(text, "property-dir", search_from, &comments)
+    {
+        let before = &text[..pos];
+        let after = &text[pos + "property-dir".len()..];
         let is_param_name = before.trim_end().ends_with('>')
-            && after["property-dir".len()..]
-                .trim_start()
-                .starts_with("</param-name>");
+            && after.trim_start().len() >= "</param-name>".len()
+            && after.trim_start()[.."</param-name>".len()].eq_ignore_ascii_case("</param-name>");
         if is_param_name {
-            let after_lower = &lower[pos..];
-            if let Some(v_start_rel) = after_lower.find("<param-value>") {
-                let val_start = pos + v_start_rel + "<param-value>".len();
-                if let Some(v_end_rel) = lower[val_start..].find("</param-value>") {
-                    return Some(text[val_start..val_start + v_end_rel].trim().to_string());
+            if let Some(val_tag) = find_uncommented_ascii_icase(
+                text,
+                "<param-value>",
+                pos + "property-dir".len(),
+                &comments,
+            ) {
+                let val_start = val_tag + "<param-value>".len();
+                if let Some(val_end) =
+                    find_uncommented_ascii_icase(text, "</param-value>", val_start, &comments)
+                {
+                    return Some(text[val_start..val_end].trim().to_string());
                 }
             }
         }
         search_from = pos + "property-dir".len();
     }
     None
+}
+
+fn extract_web_xml_tag_value(text: &str, tag: &str) -> Option<String> {
+    let comments = xml_comment_ranges(text);
+    let open_lower = format!("<{}>", tag.to_lowercase());
+    let close_lower = format!("</{}>", tag.to_lowercase());
+    let open_pos = find_uncommented_ascii_icase(text, &open_lower, 0, &comments)?;
+    let val_start = open_pos + open_lower.len();
+    let val_end = find_uncommented_ascii_icase(text, &close_lower, val_start, &comments)?;
+    Some(text[val_start..val_end].trim().to_string())
+}
+
+pub fn extract_web_xml_property_dir(web_xml_file: &Path) -> Option<String> {
+    let bytes = fs::read(web_xml_file).ok()?;
+    let (text, _) = detect_and_decode_text(&bytes);
+    extract_web_xml_property_dir_from_text(&text)
 }
 
 fn check_propertie_location_needs_fix(
@@ -881,6 +975,7 @@ fn parse_classpath_tomcat_and_libs(
         return (None, HashSet::new(), false, false);
     };
     let (text, _) = detect_and_decode_text(&bytes);
+    let masked = mask_xml_comments(&text);
     let mut tomcat_runtime: Option<String> = None;
     let mut lib_paths = HashSet::new();
     let mut has_external_tomcat_jar = false;
@@ -889,7 +984,7 @@ fn parse_classpath_tomcat_and_libs(
         "org.eclipse.jst.server.core.container/org.eclipse.jst.server.tomcat.runtimeTarget/";
     const WEB_APP_CONTAINER: &str = "org.eclipse.jst.j2ee.internal.web.container";
 
-    for line in text.lines() {
+    for line in masked.lines() {
         let trimmed = line.trim();
         if let Some(path_idx) = trimmed.find("path=\"") {
             let rest = &trimmed[path_idx + "path=\"".len()..];
@@ -1407,19 +1502,51 @@ pub fn inspect_web_project(project_path: &str) -> WebProjectInspection {
     let mut current_property_dir = None;
     let web_xml = match webxml_pb {
         Some(ref p) => {
-            current_property_dir = extract_web_xml_property_dir(p);
-            let needs_fix = match current_property_dir {
+            let content = fs::read(p)
+                .map(|bytes| detect_and_decode_text(&bytes).0)
+                .unwrap_or_default();
+            current_property_dir = extract_web_xml_property_dir_from_text(&content);
+            let prop_needs_fix = match current_property_dir {
                 Some(ref cur) => {
                     normalize_slash_trim(cur).to_lowercase()
                         != normalize_slash_trim(&actual_props_dir_slash).to_lowercase()
                 }
                 None => false,
             };
-            let detail = match current_property_dir {
-                Some(ref cur) if needs_fix => format!("property-dir: {}", cur),
-                Some(ref cur) => format!("property-dir OK: {}", cur),
-                None => "No property-dir param in web.xml".to_string(),
-            };
+            let req_enc = extract_web_xml_tag_value(&content, "request-character-encoding");
+            let res_enc = extract_web_xml_tag_value(&content, "response-character-encoding");
+            let req_enc_ok = req_enc
+                .as_deref()
+                .map(|v| v.eq_ignore_ascii_case("MS932"))
+                .unwrap_or(false);
+            let res_enc_ok = res_enc
+                .as_deref()
+                .map(|v| v.eq_ignore_ascii_case("MS932"))
+                .unwrap_or(false);
+            let needs_fix = prop_needs_fix || !req_enc_ok || !res_enc_ok;
+            let mut notes = Vec::new();
+            if prop_needs_fix {
+                if let Some(ref cur) = current_property_dir {
+                    notes.push(format!("property-dir: {}", cur));
+                }
+            } else if let Some(ref cur) = current_property_dir {
+                notes.push(format!("property-dir OK: {}", cur));
+            } else {
+                notes.push("No property-dir param in web.xml".to_string());
+            }
+            if !req_enc_ok {
+                notes.push(format!(
+                    "request-character-encoding: {}",
+                    req_enc.as_deref().unwrap_or("missing (expected MS932)")
+                ));
+            }
+            if !res_enc_ok {
+                notes.push(format!(
+                    "response-character-encoding: {}",
+                    res_enc.as_deref().unwrap_or("missing (expected MS932)")
+                ));
+            }
+            let detail = notes.join("; ");
             WebConfigFileStatus {
                 found: true,
                 path: Some(format_display_windows_path(p)),
@@ -1861,6 +1988,46 @@ fn update_stcliblog4j_properties_file(
     Ok((changed, updated_logs))
 }
 
+fn ensure_web_xml_tag_ms932(content: &str, tag: &str, line_ending: &str) -> (String, bool) {
+    let comments = xml_comment_ranges(content);
+    let open_lower = format!("<{}>", tag.to_lowercase());
+    let close_lower = format!("</{}>", tag.to_lowercase());
+    if let Some(open_pos) = find_uncommented_ascii_icase(content, &open_lower, 0, &comments) {
+        let val_start = open_pos + open_lower.len();
+        if let Some(val_end) =
+            find_uncommented_ascii_icase(content, &close_lower, val_start, &comments)
+        {
+            let cur = content[val_start..val_end].trim();
+            if cur.eq_ignore_ascii_case("MS932") {
+                return (content.to_string(), false);
+            }
+            let mut updated =
+                String::with_capacity(content.len() + "MS932".len());
+            updated.push_str(&content[..val_start]);
+            updated.push_str("MS932");
+            updated.push_str(&content[val_end..]);
+            return (updated, true);
+        }
+    }
+    let mut last_close = None;
+    let mut cursor = 0usize;
+    while let Some(pos) = find_uncommented_ascii_icase(content, "</web-app>", cursor, &comments) {
+        last_close = Some(pos);
+        cursor = pos + "</web-app>".len();
+    }
+    if let Some(close_pos) = last_close {
+        let mut updated = String::with_capacity(content.len() + 64);
+        updated.push_str(&content[..close_pos]);
+        if !updated.is_empty() && !updated.ends_with('\n') && !updated.ends_with('\r') {
+            updated.push_str(line_ending);
+        }
+        updated.push_str(&format!("    <{0}>MS932</{0}>{1}", tag, line_ending));
+        updated.push_str(&content[close_pos..]);
+        return (updated, true);
+    }
+    (content.to_string(), false)
+}
+
 fn update_web_xml_property_dir(
     web_xml_file: &Path,
     target_property_dir: &str,
@@ -1869,24 +2036,37 @@ fn update_web_xml_property_dir(
         .map_err(|e| format!("Failed to read '{}': {}", web_xml_file.display(), e))?;
     let (content, detected_enc) = detect_and_decode_text(&bytes);
     let target_enc = detect_xml_declared_encoding(&content, detected_enc);
+    let line_ending = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let clean_prop_dir = normalize_slash_trim(target_property_dir);
+    let comments = xml_comment_ranges(&content);
 
-    let lower = content.to_lowercase();
-    let mut out = String::with_capacity(content.len() + 64);
+    let mut out = String::with_capacity(content.len() + 128);
     let mut cursor = 0usize;
     let mut changed = false;
 
-    while let Some(rel) = lower[cursor..].find("property-dir") {
-        let pos = cursor + rel;
-        let is_param_name = lower[..pos].trim_end().ends_with('>')
-            && lower[pos + "property-dir".len()..]
-                .trim_start()
-                .starts_with("</param-name>");
+    while let Some(pos) =
+        find_uncommented_ascii_icase(&content, "property-dir", cursor, &comments)
+    {
+        let before = &content[..pos];
+        let after = &content[pos + "property-dir".len()..];
+        let is_param_name = before.trim_end().ends_with('>')
+            && after.trim_start().len() >= "</param-name>".len()
+            && after.trim_start()[.."</param-name>".len()].eq_ignore_ascii_case("</param-name>");
         if is_param_name {
-            if let Some(v_start_rel) = lower[pos..].find("<param-value>") {
-                let val_start = pos + v_start_rel + "<param-value>".len();
-                if let Some(v_end_rel) = lower[val_start..].find("</param-value>") {
-                    let val_end = val_start + v_end_rel;
+            if let Some(val_tag) = find_uncommented_ascii_icase(
+                &content,
+                "<param-value>",
+                pos + "property-dir".len(),
+                &comments,
+            ) {
+                let val_start = val_tag + "<param-value>".len();
+                if let Some(val_end) =
+                    find_uncommented_ascii_icase(&content, "</param-value>", val_start, &comments)
+                {
                     let current_val = content[val_start..val_end].trim();
                     out.push_str(&content[cursor..val_start]);
                     if normalize_slash_trim(current_val) != clean_prop_dir {
@@ -1904,6 +2084,12 @@ fn update_web_xml_property_dir(
         cursor = pos + "property-dir".len();
     }
     out.push_str(&content[cursor..]);
+
+    let (out, req_changed) =
+        ensure_web_xml_tag_ms932(&out, "request-character-encoding", line_ending);
+    let (out, res_changed) =
+        ensure_web_xml_tag_ms932(&out, "response-character-encoding", line_ending);
+    changed = changed || req_changed || res_changed;
 
     if changed {
         write_preserved_text(web_xml_file, &out, target_enc)?;
@@ -3573,5 +3759,50 @@ mod portal_config_tests {
         );
         assert!(repaired.contains(".replace(\"10.60.143.113:8080\", \"172.16.0.196:8085\")"));
         assert!(!repaired.contains(".replace(\"hmp\","));
+    }
+
+    #[test]
+    fn web_xml_ignores_comments_and_adds_ms932_character_encoding() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("test_webxml_ms932_{}", unique));
+        let web_inf = base.join("WebContent/WEB-INF");
+        let props_dir = web_inf.join("properties");
+        fs::create_dir_all(&props_dir).unwrap();
+        let web_xml = web_inf.join("web.xml");
+        let original = concat!(
+            "<web-app>\n",
+            "  <context-param>\n",
+            "    <param-name>property-dir</param-name>\n",
+            "    <!-- <param-value>C:/eclipse3.1/workspace/mdware/WebContent/WEB-INF/properties</param-value> -->\n",
+            "    <param-value>C:/old/properties</param-value>\n",
+            "  </context-param>\n",
+            "</web-app>\n"
+        );
+        fs::write(props_dir.join("database.properties"), "user=test\n").unwrap();
+        fs::write(&web_xml, original).unwrap();
+
+        let extracted = extract_web_xml_property_dir(&web_xml);
+        assert_eq!(extracted.as_deref(), Some("C:/old/properties"));
+
+        let before = inspect_web_project(&base.to_string_lossy());
+        assert!(before.web_xml.needs_fix);
+        let expected_props = before.expected_properties_dir;
+        let changed = update_web_xml_property_dir(&web_xml, &expected_props).unwrap();
+        assert!(changed);
+
+        let updated = fs::read_to_string(&web_xml).unwrap();
+        assert!(updated.contains("<!-- <param-value>C:/eclipse3.1/workspace/mdware/WebContent/WEB-INF/properties</param-value> -->"));
+        assert!(updated.contains(&format!("<param-value>{}</param-value>", expected_props)));
+        assert!(updated.contains("<request-character-encoding>MS932</request-character-encoding>"));
+        assert!(updated.contains("<response-character-encoding>MS932</response-character-encoding>"));
+
+        let inspected = inspect_web_project(&base.to_string_lossy());
+        assert!(!inspected.web_xml.needs_fix, "detail: {}", inspected.web_xml.detail);
+        assert_eq!(inspected.web_xml.status, "OK");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

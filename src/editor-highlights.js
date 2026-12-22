@@ -6,9 +6,10 @@ export function configurationLineStates(tab, content) {
   const checks = configurationChecks(tab.inspection, tab.activePreviewKey, content);
   const states = new Map();
   for (const check of checks) {
+    const lineOk = check.ok && !check.warning;
     for (const line of check.lines || []) {
-      // One incorrect value makes the entire line a warning (e.g. JDBC host + database).
-      states.set(line, (states.get(line) ?? true) && check.ok);
+      // One incorrect or warning value makes the entire line a warning.
+      states.set(line, (states.get(line) ?? true) && lineOk);
     }
   }
   const name = (tab.previewFilePath || '').split(/[\\/]/).pop().toLowerCase();

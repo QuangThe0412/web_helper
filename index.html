@@ -297,14 +297,14 @@
         </div>
         <div class="preview-text-toolbar">
           <label for="preview-font">Font:</label>
-          <select id="preview-font" title="Font hiển thị tiếng Nhật; không thay đổi encoding hay nội dung file.">
+          <select id="preview-font" title="Font hi?n th? ti?ng Nh?t; kh?ng thay ??i encoding hay n?i dung file.">
             <option value="ms-gothic">MS Gothic</option>
             <option value="yu-gothic">Yu Gothic</option>
             <option value="meiryo">Meiryo</option>
             <option value="consolas">Consolas</option>
           </select>
           <span
-            title="Tự nhận diện UTF-8/BOM hoặc MS932 (Windows-31J/Shift-JIS). Khi Save giữ encoding của file; ký tự không biểu diễn được sẽ báo lỗi.">Encoding:
+            title="T? nh?n di?n UTF-8/BOM ho?c MS932 (Windows-31J/Shift-JIS). Khi Save gi? encoding c?a file; k? t? kh?ng bi?u di?n ???c s? b?o l?i.">Encoding:
             Auto - UTF-8 / MS932 (Shift-JIS)</span>
         </div>
         <div id="config-checklist-resizer" role="separator" tabindex="0" aria-label="Resize configuration status"
@@ -372,7 +372,7 @@
       <div class="status-bar-field footer-pill">
         <span id="footer-status-text">Ready</span>
       </div>
-      <button id="footer-links-btn" type="button">List links</button>
+      <button id="footer-links-btn" type="button">Recommend links</button>
     </div>
 
   </div>
@@ -899,31 +899,31 @@
             <td>
               <div class="port-forward-form">
                 <div class="port-forward-help"
-                  title="Máy khác truy cập IP máy này:cổng nhận. Ứng dụng chuyển kết nối TCP đến IP đích:cổng đích bên dưới.">
-                  Máy khác -> Cổng nhận trên máy này -> Ứng dụng đích</div>
+                  title="M?y kh?c truy c?p IP m?y n?y:c?ng nh?n. ?ng d?ng chuy?n k?t n?i TCP ??n IP ??ch:c?ng ??ch b?n d??i.">
+                  M?y kh?c -> C?ng nh?n tr?n m?y n?y -> ?ng d?ng ??ch</div>
                 <label for="pubip-pf-target-ip"
-                  title="Tự lấy từ URL đã lưu trong modal Apache Tomcat. Không chỉnh tại đây.">IP đích (Tomcat)</label>
+                  title="T? l?y t? URL ?? l?u trong modal Apache Tomcat. Kh?ng ch?nh t?i ??y.">IP ??ch (Tomcat)</label>
                 <input id="pubip-pf-target-ip" type="text" class="cfg-input text-mono" disabled
-                  title="IP Tomcat đã cấu hình; thay đổi tại modal Apache Tomcat." />
+                  title="IP Tomcat ?? c?u h?nh; thay ??i t?i modal Apache Tomcat." />
                 <label for="pubip-pf-target-port"
-                  title="Tự lấy cổng của Apache Tomcat, không phải cổng kiểm tra firewall.">Cổng ứng dụng</label>
+                  title="T? l?y c?ng c?a Apache Tomcat, kh?ng ph?i c?ng ki?m tra firewall.">C?ng ?ng d?ng</label>
                 <input id="pubip-pf-target-port" type="number" class="cfg-input text-mono" disabled
-                  title="Cổng Tomcat đã cấu hình; thay đổi tại modal Apache Tomcat." />
+                  title="C?ng Tomcat ?? c?u h?nh; thay ??i t?i modal Apache Tomcat." />
                 <label for="pubip-pf-listen-port"
-                  title="Cổng máy ngoài dùng để kết nối. Chọn cổng khác cổng Tomcat khi tạo chuyển tiếp trên cùng máy.">Cổng
-                  nhận</label>
+                  title="C?ng m?y ngo?i d?ng ?? k?t n?i. Ch?n c?ng kh?c c?ng Tomcat khi t?o chuy?n ti?p tr?n c?ng m?y.">C?ng
+                  nh?n</label>
                 <input id="pubip-pf-listen-port" type="number" min="1" max="65535" class="cfg-input text-mono"
                   placeholder="8085"
-                  title="Cổng nhận kết nối từ máy ngoài; link bên dưới tự cập nhật theo giá trị này." />
+                  title="C?ng nh?n k?t n?i t? m?y ngo?i; link b?n d??i t? c?p nh?t theo gi? tr? n?y." />
                 <label for="pubip-pf-external-link"
-                  title="Địa chỉ được ghép từ IP Tomcat và cổng nhận. Chỉ truy cập được khi Tomcat và cấu hình mạng hoạt động.">Link
-                  máy ngoài</label>
+                  title="??a ch? ???c gh?p t? IP Tomcat v? c?ng nh?n. Ch? truy c?p ???c khi Tomcat v? c?u h?nh m?ng ho?t ??ng.">Link
+                  m?y ngo?i</label>
                 <a id="pubip-pf-external-link" class="text-mono" href="#"
-                  title="IP Tomcat + cổng nhận; bấm để mở thử. Link này không phải xác nhận kết nối đã thành công.">Chưa
-                  có thông tin Tomcat</a>
+                  title="IP Tomcat + c?ng nh?n; b?m ?? m? th?. Link n?y kh?ng ph?i x?c nh?n k?t n?i ?? th?nh c?ng.">Ch?a
+                  c? th?ng tin Tomcat</a>
                 <button id="modal-btn-add-pf" type="button" class="win95-btn btn-xs btn-bold"
-                  title="Tạo quy tắc chuyển cổng và mở firewall cho cổng nhận. Ví dụ IP-Tomcat:8085 -> IP-Tomcat:8080.">Thêm
-                  chuyển cổng</button>
+                  title="T?o quy t?c chuy?n c?ng v? m? firewall cho c?ng nh?n. V? d? IP-Tomcat:8085 -> IP-Tomcat:8080.">Th?m
+                  chuy?n c?ng</button>
               </div>
             </td>
           </tr>
@@ -935,8 +935,8 @@
           <table class="tomcat-subtable">
             <thead>
               <tr>
-                <th style="width: 34%;" title="Địa chỉ và cổng máy này nhận kết nối từ bên ngoài.">Cổng nhận</th>
-                <th style="width: 44%;" title="IP và cổng ứng dụng nhận kết nối được chuyển tiếp.">Ứng dụng đích</th>
+                <th style="width: 34%;" title="??a ch? v? c?ng m?y n?y nh?n k?t n?i t? b?n ngo?i.">C?ng nh?n</th>
+                <th style="width: 44%;" title="IP v? c?ng ?ng d?ng nh?n k?t n?i ???c chuy?n ti?p.">?ng d?ng ??ch</th>
                 <th style="width: 22%;">Action</th>
               </tr>
             </thead>
@@ -982,7 +982,7 @@
   <div id="modal-tomcat-ready" class="win95-modal-backdrop" style="display: none;">
     <div class="window win95-modal-window" style="width: 540px;">
       <div class="title-bar">
-        <div class="title-bar-text">Project Links</div>
+        <div id="modal-tc-ready-title" class="title-bar-text">Project Links</div>
         <div class="title-bar-controls">
           <button aria-label="Close" id="btn-close-modal-tc-ready">x</button>
         </div>

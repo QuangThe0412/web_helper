@@ -56,27 +56,68 @@ export function configurationChecks(inspection, key, content = '') {
     const values = props.filter(p => p.key.toLowerCase() === key.toLowerCase());
     if (!values.length) add(key, '', domain);
     for (const prop of values) add(key, prop.value, domain, prop.line, true);
+    for (const prop of props.filter(p => /^(?:PortalContextPath|ContextPath)$/i.test(p.key))) {
+      checks.push({
+        lines: [prop.line - 1],
+        label: prop.key + ' (line ' + prop.line + ')',
+        ok: true,
+        warning: true,
+        status: 'NOTE WARNING',
+        detail: 'Preserved by Auto Config. Review manually if needed.'
+      });
+    }
   } else if (entry.name === 'web.xml') {
     const xml = content.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, ' '));
+    const xmlLines = xml.split(/\r?\n/);
     const values = [...xml.matchAll(/<param-name>\s*property-dir\s*<\/param-name>\s*<param-value>([\s\S]*?)<\/param-value>/gi)];
     values.forEach((match, index) => {
       add('property-dir ' + (index + 1), match[1].trim(), inspection.expected_properties_dir, null, true);
       const start = xml.slice(0, match.index).split('\n').length - 1;
-      checks.at(-1).lines = Array.from({ length: match[0].split('\n').length }, (_, offset) => start + offset);
+      checks.at(-1).lines = Array.from({ length: match[0].split('\n').length }, (_, offset) => start + offset)
+        .filter(lineIdx => xmlLines[lineIdx]?.trim());
     });
     if (!values.length) add('property-dir', '', inspection.expected_properties_dir);
+    for (const tag of ['request-character-encoding', 'response-character-encoding']) {
+      const match = xml.match(new RegExp('<' + tag + '>([\\s\\S]*?)</' + tag + '>', 'i'));
+      if (match) {
+        const lineNum = xml.slice(0, match.index).split('\n').length;
+        const actual = match[1].trim();
+        const ok = actual.toLowerCase() === 'ms932';
+        checks.push({
+          lines: Array.from({ length: match[0].split('\n').length }, (_, offset) => lineNum - 1 + offset),
+          label: tag + ' (line ' + lineNum + ')',
+          ok,
+          detail: 'Current: ' + (actual || '(empty)') + ' -> Expected: MS932'
+        });
+      } else {
+        add(tag, '', 'MS932');
+      }
+    }
   } else if (entry.name === 'propertie.location') {
     add('Properties directory', lines.find(line => line.trim() && !/^\s*[#!]/.test(line))?.trim() || '', inspection.expected_properties_dir, lines.findIndex(line => line.trim() && !/^\s*[#!]/.test(line)) + 1, true);
   } else if (entry.name === '.project') {
-    checks.push({ label: 'JavaScript nature', ok: content.includes('<nature>org.eclipse.wst.jsdt.core.jsNature</nature>'), detail: 'org.eclipse.wst.jsdt.core.jsNature' });
+    const xml = content.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, ' '));
+    checks.push({ label: 'JavaScript nature', ok: xml.includes('<nature>org.eclipse.wst.jsdt.core.jsNature</nature>'), detail: 'org.eclipse.wst.jsdt.core.jsNature' });
   } else if (entry.name === '.classpath') {
-    const xml = content.replace(/<!--[\s\S]*?-->/g, '');
-    checks.push({ lines: lines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.web.container') ? [index] : []), label: 'Web app library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.web.container'), detail: 'org.eclipse.jst.j2ee.internal.web.container' });
+    const xml = content.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, ' '));
+    const xmlLines = xml.split(/\r?\n/);
+    checks.push({ lines: xmlLines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.web.container') ? [index] : []), label: 'Web app library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.web.container'), detail: 'org.eclipse.jst.j2ee.internal.web.container' });
+    const runtimeLines = xmlLines.flatMap((line, index) => /org\.eclipse\.jst\.server\.core\.container|runtimeTarget/.test(line) ? [index] : []);
+    if (runtimeLines.length) {
+      checks.push({
+        lines: runtimeLines,
+        label: 'Tomcat runtime container',
+        ok: true,
+        warning: true,
+        status: 'NOTE WARNING',
+        detail: 'Highlighted for manual review only (not auto-configured).'
+      });
+    }
     if (inspection.project_name?.toLowerCase().includes('portal')) {
-      checks.push({ lines: lines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.module.container') ? [index] : []), label: 'Module library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.module.container'), detail: 'org.eclipse.jst.j2ee.internal.module.container' });
+      checks.push({ lines: xmlLines.flatMap((line, index) => line.includes('org.eclipse.jst.j2ee.internal.module.container') ? [index] : []), label: 'Module library container', ok: xml.includes('org.eclipse.jst.j2ee.internal.module.container'), detail: 'org.eclipse.jst.j2ee.internal.module.container' });
       for (const jar of inspection.missing_lib_jars || []) if (!xml.includes(jar)) checks.push({ label: 'Library: ' + jar, ok: false, detail: 'Missing classpath entry.' });
     }
-    for (const [index, line] of lines.entries()) {
+    for (const [index, line] of xmlLines.entries()) {
       if (!/kind="lib"/.test(line)) continue;
       const path = line.match(/path="([^"]+)"/)?.[1];
       const external = path && /tomcat/i.test(path) && /^(?:[a-z]:|[\\/])/i.test(path);
@@ -155,9 +196,12 @@ export function describeConfigStatus(tab, key) {
   }
   const content = tab.activePreviewKey === key && tab.previewEditable && tab.previewDirty ? tab.previewDraftContent : tab.configContents?.[key];
   if (content === undefined) return entry.file.detail || 'NEEDS FIX';
-  const failed = configurationChecks(tab.inspection, key, content).filter(c => !c.ok);
-  if (!failed.length) return 'OK';
-  return failed.map(c => c.label + ' (' + (c.status || 'NEEDS FIX') + ')').join(', ');
+  const checks = configurationChecks(tab.inspection, key, content);
+  const failed = checks.filter(c => !c.ok && !c.warning);
+  if (failed.length) return failed.map(c => c.label + ' (' + (c.status || 'NEEDS FIX') + ')').join(', ');
+  const warnings = checks.filter(c => c.warning);
+  if (warnings.length) return warnings.map(c => c.label + ' (' + (c.status || 'NOTE WARNING') + ')').join(', ');
+  return 'OK';
 }
 
 export function configurationFileState(tab, key) {
@@ -172,7 +216,8 @@ export function configurationFileState(tab, key) {
   const content = tab.activePreviewKey === key && tab.previewEditable && tab.previewDirty ? tab.previewDraftContent : tab.configContents?.[key];
   if (content === undefined) return { text: 'NEEDS FIX', color: 'badge-yellow' };
   const checks = configurationChecks(tab.inspection, key, content);
-  if (checks.some(check => !check.ok)) return { text: 'NEEDS FIX', color: 'badge-yellow' };
+  if (checks.some(check => !check.ok && !check.warning)) return { text: 'NEEDS FIX', color: 'badge-yellow' };
+  if (checks.some(check => check.warning)) return { text: 'NOTE WARNING', color: 'badge-yellow' };
   if (key === 'database_properties' && (tab.dbConnStatus !== 'ok' || tab.previewDirty && tab.activePreviewKey === key)) return { text: 'PENDING', color: 'badge-yellow' };
   return { text: 'OK', color: 'badge-green' };
 }
@@ -214,9 +259,9 @@ export function renderConfigChecklist(inspection, selectedKey, content, tab) {
   }
   if (!checks.length) { container.textContent = 'No configurable items in this selection.'; return; }
   for (const check of checks) {
-    const { label, ok, status, detail: description } = check;
+    const { label, ok, warning, status, detail: description } = check;
     const row = document.createElement('div');
-    row.className = 'config-check-row ' + (ok ? 'is-ok' : 'needs-attention');
+    row.className = 'config-check-row ' + (warning ? 'needs-attention is-warning' : ok ? 'is-ok' : 'needs-attention');
     const line = configCheckLine(check, content, selectedKey);
     row.tabIndex = 0;
     row.setAttribute('role', 'button');
@@ -229,7 +274,7 @@ export function renderConfigChecklist(inspection, selectedKey, content, tab) {
     icon.className = 'config-check-icon';
     icon.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
-    text.textContent = label + ' - ' + (status || (ok ? 'OK' : 'NEEDS FIX'));
+    text.textContent = label + ' - ' + (status || (warning ? 'NOTE WARNING' : ok ? 'OK' : 'NEEDS FIX'));
     const detail = document.createElement('small');
     detail.textContent = description;
     row.append(icon, text, detail);

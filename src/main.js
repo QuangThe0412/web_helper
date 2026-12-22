@@ -1797,7 +1797,11 @@ function updateTomcatCmdUI(status) {
   const label = state === 'running' ? 'RUNNING' : state === 'error' ? 'ERROR' : state === 'stopped' ? 'STOPPED' : 'PENDING';
   const color = state === 'running' ? 'badge-green' : ['pending', 'stopping'].includes(state) ? 'badge-yellow' : 'badge-red';
   setStatusBadge(document.getElementById('tc-links-status'), label, color);
-  document.getElementById('footer-links-btn').hidden = false;
+  const linksBtn = document.getElementById('footer-links-btn');
+  if (linksBtn) {
+    linksBtn.hidden = false;
+    linksBtn.textContent = running ? 'List links' : 'Recommend links';
+  }
   const badge = document.getElementById('cmd-status-badge');
   const hint = document.getElementById('cmd-url-hint');
   const startStopBtn = document.getElementById('btn-cmd-start-stop');
@@ -1963,19 +1967,56 @@ async function handleRunAntBuild() {
   }
 }
 
+function projectLaunchEndpoint(contextPath, hint = '') {
+  const combined = String(contextPath || '') + ' ' + String(hint || '');
+  if (/portal/i.test(combined)) return 'portalMain.do';
+  if (/master/i.test(combined)) return 'testmenu.jsp';
+  return 'testSubSystemMenu.do';
+}
+
 function buildProjectLaunchUrls(baseUrlOverride = null) {
   const tomcatBase = (lastTomcatInspection?.configured_url || baseUrlOverride || tomcatRunningState.url || 'http://localhost:8080').replace(/\/+$/, '');
   const links = [];
-  const seen = new Set();
-  for (const context of lastTomcatInspection?.contexts || []) {
-    const path = '/' + String(context.path || '').replace(/^\/+|\/+$/g, '');
-    if (['/', '/docs', '/examples', '/manager', '/host-manager'].includes(path.toLowerCase()) || seen.has(path)) continue;
-    seen.add(path);
-    const portal = /portal/i.test(path + ' ' + (context.doc_base || ''));
-    const endpoint = portal ? 'portalMain.do' : 'testSubSystemMenu.do';
-    links.push({ label: path, url: tomcatBase + (path === '/' ? '' : path) + '/' + endpoint });
+  const seenUrls = new Set();
+  const pushLink = (label, url) => {
+    if (!url || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    links.push({ label, url });
+  };
+
+  if (tomcatRunningState.running) {
+    for (const context of lastTomcatInspection?.contexts || []) {
+      const path = '/' + String(context.path || '').replace(/^\/+|\/+$/g, '');
+      if (['/', '/docs', '/examples', '/manager', '/host-manager'].includes(path.toLowerCase())) continue;
+      const endpoint = projectLaunchEndpoint(path, context.doc_base || '');
+      pushLink(path, tomcatBase + (path === '/' ? '' : path) + '/' + endpoint);
+    }
+  } else {
+    const validTabs = projectTabs.filter(tab => tab && tab.projectPath && tab.inspection?.is_valid_directory);
+    for (const tab of validTabs) {
+      const tabBase = (tab.inspection?.current_portal_domain || tab.inspection?.default_portal_domain || tomcatBase).replace(/\/+$/, '');
+      const projPath = String(tab.projectPath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const matchedCtx = (lastTomcatInspection?.contexts || []).find(ctx => {
+        const docBase = String(ctx.doc_base || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        return projPath && docBase && (docBase === projPath || docBase.startsWith(projPath + '/'));
+      });
+      const rawCtx = matchedCtx?.path || tab.inspection?.current_portal_context_path || tab.inspection?.default_portal_context_path || tab.inspection?.project_name || tab.name || '';
+      const path = '/' + String(rawCtx).replace(/^\/+|\/+$/g, '');
+      if (!path || path === '/') continue;
+      const endpoint = projectLaunchEndpoint(path, (tab.inspection?.project_name || tab.name || '') + ' ' + (tab.projectPath || ''));
+      pushLink(tab.inspection?.project_name || tab.name || path, tabBase + path + '/' + endpoint);
+    }
+    if (!links.length) {
+      for (const context of lastTomcatInspection?.contexts || []) {
+        const path = '/' + String(context.path || '').replace(/^\/+|\/+$/g, '');
+        if (['/', '/docs', '/examples', '/manager', '/host-manager'].includes(path.toLowerCase())) continue;
+        const endpoint = projectLaunchEndpoint(path, context.doc_base || '');
+        pushLink(path, tomcatBase + (path === '/' ? '' : path) + '/' + endpoint);
+      }
+    }
   }
-  links.push({ label: 'Tomcat Manager', url: tomcatBase + '/manager/html' });
+
+  pushLink('Tomcat Manager', tomcatBase + '/manager/html');
   return links;
 }
 
@@ -2003,9 +2044,16 @@ async function openTomcatReadyModal(baseUrlOverride = null) {
   const subEl = document.getElementById('tc-ready-subtitle');
   if (!modal || !listEl) return;
 
+  const titleEl = document.getElementById('modal-tc-ready-title');
+  if (titleEl) {
+    titleEl.textContent = tomcatRunningState.running ? 'Project Links' : 'Recommend Links';
+  }
   const links = buildProjectLaunchUrls(baseUrlOverride);
   if (subEl) {
-    subEl.textContent = 'Tomcat: ' + (lastTomcatInspection?.tomcat_path || '(unavailable)') + ' ? ' + (links.length - 1) + ' configured context(s). Check LOG for deployment errors.';
+    const linkCount = Math.max(0, links.length - 1);
+    subEl.textContent = tomcatRunningState.running
+      ? 'Tomcat: ' + (lastTomcatInspection?.tomcat_path || '(unavailable)') + ' - ' + linkCount + ' configured context(s). Check LOG for deployment errors.'
+      : 'Tomcat is stopped - Recommended links from open project tabs (' + linkCount + '):';
   }
   listEl.innerHTML = links
     .map(

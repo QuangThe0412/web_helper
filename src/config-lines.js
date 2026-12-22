@@ -1,9 +1,10 @@
 export function configurationLines(path, content) {
   const name = (path || '').split(/[\\/]/).pop().toLowerCase();
-  const lines = content.split('\n');
+  const isXml = name === 'web.xml' || name === '.classpath' || name === '.project';
+  const source = isXml ? content.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, ' ')) : content;
+  const lines = source.split('\n');
   const marked = [];
   let propertyDir = false;
-  let xmlComment = false;
   let javaComment = false;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
@@ -12,8 +13,6 @@ export function configurationLines(path, content) {
       if (trimmed.startsWith('/*')) javaComment = true;
       if (javaComment) { if (trimmed.includes('*/')) javaComment = false; continue; }
     }
-    if (trimmed.startsWith('<!--')) xmlComment = true;
-    if (xmlComment) { if (trimmed.includes('-->')) xmlComment = false; continue; }
     if (!trimmed || /^(#|!|\/\/)/.test(trimmed)) continue;
     let match = false;
     switch (name) {
@@ -35,7 +34,8 @@ export function configurationLines(path, content) {
         break;
       case 'web.xml':
         if (/<param-name>\s*property-dir\s*<\/param-name>/i.test(line)) propertyDir = true;
-        match = propertyDir && /<param-(name|value)>/i.test(line);
+        match = (propertyDir && /<param-(name|value)>/i.test(line))
+          || /<(?:request|response)-character-encoding>/i.test(trimmed);
         if (propertyDir && /<\/param-value>/i.test(line)) propertyDir = false;
         break;
       case '.classpath':
