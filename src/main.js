@@ -8,19 +8,19 @@ import { invoke } from './modal-loading.js';
 import { listen } from '@tauri-apps/api/event';
 
 const configHelp = {
-  "database_properties": "Thi?t l?p k?t n?i c? s? d? li?u c?a project, g?m server, database, user v? m?t kh?u.",
-  "ssoclient_properties": "Thi?t l?p PortalDomain ?? ?ng d?ng k?t n?i SSO. Config gi? nguy?n PortalContextPath. Ch?n file ?? ch?nh n?i dung trong editor b?n ph?i.",
-  "stcliblog4j_properties": "??a ???ng d?n c?c file log v? th? m?c log ???c ch?n cho project.",
-  "web_xml": "Thi?t l?p property-dir ?? ?ng d?ng ??c ??ng th? m?c properties tr?n m?y hi?n t?i.",
-  "propertie_location": "C?p nh?t v? tr? th? m?c properties m? th? vi?n ?ng d?ng s? d?ng.",
-  "classpath_file": "Thi?t l?p Tomcat runtime v? ??ng b? th? vi?n WEB-INF/lib v?o Eclipse classpath.",
-  ".project": "B? sung JavaScript nature cho project portal trong Eclipse.",
-  "ssoserver.properties": "C?p nh?t SsoServerUrl theo PortalDomain. Gi? c?u h?nh PDA hi?n c?.",
-  "FunctionGroupDao.java": "??i ??a ch? ngu?n trong URL nh?m ch?c n?ng sang host v? port c?a PortalDomain.",
-  "BizmenuAction.java": "??i ??a ch? ngu?n trong c?c link menu nghi?p v? sang host v? port c?a PortalDomain.",
-  "PortalmainAction.java": "??i ??a ch? ngu?n trong c?c link menu ch?nh c?a portal sang host v? port c?a PortalDomain.",
-  "PortalMainDao.java": "??i ??a ch? ngu?n trong URL_TX c?a portal sang host v? port c?a PortalDomain.",
-  "CreateUserAllUrlDao.java": "??ng b? host v? port trong DOMAIN_URL_TX ?? ??i chi?u URL v? quy?n truy c?p SSO."
+  "database_properties": "Thi\u1ebft l\u1eadp k\u1ebft n\u1ed1i c\u01a1 s\u1edf d\u1eef li\u1ec7u c\u1ee7a project, g\u1ed3m server, database, user v\u00e0 m\u1eadt kh\u1ea9u.",
+  "ssoclient_properties": "Thi\u1ebft l\u1eadp PortalDomain \u0111\u1ec3 \u1ee9ng d\u1ee5ng k\u1ebft n\u1ed1i SSO. Config gi\u1eef nguy\u00ean PortalContextPath. Ch\u1ecdn file \u0111\u1ec3 ch\u1ec9nh n\u1ed9i dung trong editor b\u00ean ph\u1ea3i.",
+  "stcliblog4j_properties": "\u0110\u01b0a \u0111\u01b0\u1eddng d\u1eabn c\u00e1c file log v\u1ec1 th\u01b0 m\u1ee5c log \u0111\u01b0\u1ee3c ch\u1ecdn cho project.",
+  "web_xml": "Thi\u1ebft l\u1eadp property-dir \u0111\u1ec3 \u1ee9ng d\u1ee5ng \u0111\u1ecdc \u0111\u00fang th\u01b0 m\u1ee5c properties tr\u00ean m\u00e1y hi\u1ec7n t\u1ea1i.",
+  "propertie_location": "C\u1eadp nh\u1eadt v\u1ecb tr\u00ed th\u01b0 m\u1ee5c properties m\u00e0 th\u01b0 vi\u1ec7n \u1ee9ng d\u1ee5ng s\u1eed d\u1ee5ng.",
+  "classpath_file": "Thi\u1ebft l\u1eadp Tomcat runtime v\u00e0 \u0111\u1ed3ng b\u1ed9 th\u01b0 vi\u1ec7n WEB-INF/lib v\u00e0o Eclipse classpath.",
+  ".project": "B\u1ed5 sung JavaScript nature cho project portal trong Eclipse.",
+  "ssoserver.properties": "C\u1eadp nh\u1eadt SsoServerUrl theo PortalDomain. Gi\u1eef c\u1ea5u h\u00ecnh PDA hi\u1ec7n c\u00f3.",
+  "FunctionGroupDao.java": "\u0110\u1ed5i \u0111\u1ecba ch\u1ec9 ngu\u1ed3n trong URL nh\u00f3m ch\u1ee9c n\u0103ng sang host v\u00e0 port c\u1ee7a PortalDomain.",
+  "BizmenuAction.java": "\u0110\u1ed5i \u0111\u1ecba ch\u1ec9 ngu\u1ed3n trong c\u00e1c link menu nghi\u1ec7p v\u1ee5 sang host v\u00e0 port c\u1ee7a PortalDomain.",
+  "PortalmainAction.java": "\u0110\u1ed5i \u0111\u1ecba ch\u1ec9 ngu\u1ed3n trong c\u00e1c link menu ch\u00ednh c\u1ee7a portal sang host v\u00e0 port c\u1ee7a PortalDomain.",
+  "PortalMainDao.java": "\u0110\u1ed5i \u0111\u1ecba ch\u1ec9 ngu\u1ed3n trong URL_TX c\u1ee7a portal sang host v\u00e0 port c\u1ee7a PortalDomain.",
+  "CreateUserAllUrlDao.java": "\u0110\u1ed3ng b\u1ed9 host v\u00e0 port trong DOMAIN_URL_TX \u0111\u1ec3 \u0111\u1ed1i chi\u1ebfu URL v\u00e0 quy\u1ec1n truy c\u1eadp SSO."
 };
 
 let projectTabs = [];
@@ -204,7 +204,7 @@ function renderWorkspaceButton() {
   const btnEl = document.getElementById('btn-workspace-switcher');
   const name = ws ? ws.name : 'Default';
   if (labelEl) labelEl.textContent = name;
-  if (btnEl) btnEl.title = `Workspace: ${name} (b?m ?? ch?n ho?c t?o m?i)`;
+  if (btnEl) btnEl.title = `Workspace: ${name} (b\u1ea5m \u0111\u1ec3 ch\u1ecdn ho\u1eb7c t\u1ea1o m\u1edbi)`;
 }
 
 function syncCurrentTabsIntoActiveWorkspace() {
@@ -279,7 +279,7 @@ function renderWorkspaceModal() {
     delBtn.className = 'win95-btn btn-xs';
     delBtn.textContent = 'Delete';
     delBtn.disabled = !canDelete;
-    delBtn.title = canDelete ? `X?a workspace "${ws.name}"` : 'Kh?ng th? x?a workspace duy nh?t';
+    delBtn.title = canDelete ? `X\u00f3a workspace "${ws.name}"` : 'Kh\u00f4ng th\u1ec3 x\u00f3a workspace duy nh\u1ea5t';
     delBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       void deleteWorkspace(ws.id);
@@ -320,7 +320,7 @@ async function switchWorkspace(workspaceId) {
   if (!target) return;
 
   if (projectTabs.some((t) => t.previewDirty)) {
-    const ok = window.confirm('B?n c? thay ??i ch?a l?u trong workspace hi?n t?i. V?n chuy?n workspace?');
+    const ok = window.confirm('B\u1ea1n c\u00f3 thay \u0111\u1ed5i ch\u01b0a l\u01b0u trong workspace hi\u1ec7n t\u1ea1i. V\u1eabn chuy\u1ec3n workspace?');
     if (!ok) return;
   }
 
@@ -357,12 +357,12 @@ async function createWorkspace(rawName) {
   const errEl = document.getElementById('workspace-modal-error');
   const name = String(rawName || '').trim();
   if (!name) {
-    if (errEl) errEl.textContent = 'Vui l?ng nh?p t?n workspace.';
+    if (errEl) errEl.textContent = 'Vui l\u00f2ng nh\u1eadp t\u00ean workspace.';
     return;
   }
   const dup = workspacesState.workspaces.some((ws) => ws.name.toLowerCase() === name.toLowerCase());
   if (dup) {
-    if (errEl) errEl.textContent = `Workspace "${name}" ?? t?n t?i.`;
+    if (errEl) errEl.textContent = `Workspace "${name}" \u0111\u00e3 t\u1ed3n t\u1ea1i.`;
     return;
   }
   if (errEl) errEl.textContent = '';
@@ -382,7 +382,7 @@ async function deleteWorkspace(workspaceId) {
   if (workspacesState.workspaces.length <= 1) return;
   const target = workspacesState.workspaces.find((ws) => ws.id === workspaceId);
   if (!target) return;
-  const ok = window.confirm(`X?a workspace "${target.name}"?`);
+  const ok = window.confirm(`X\u00f3a workspace "${target.name}"?`);
   if (!ok) return;
 
   const wasActive = workspacesState.activeWorkspaceId === workspaceId;
@@ -658,7 +658,7 @@ function renderFilePathRows(tab) {
     const javaCfgBadge = isJava
       ? '<span class="badge cfg-java-config-badge ' + (file.found ? (!file.needs_fix ? 'badge-green' : 'badge-yellow') : 'badge-gray') + '"' + (file.found ? '' : ' style="display:none;"') + '>' + (!file.needs_fix ? 'OK CONFIG' : 'NEED CONFIG') + '</span>'
       : '';
-    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'C?u h?nh file portal theo PortalDomain hi?n t?i.') + '">' +
+    return '<div class="cfg-section" data-preview-key="' + key + '" tabindex="0" title="' + escapeHtml(helpText || 'C\u1ea5u h\u00ecnh file portal theo PortalDomain hi\u1ec7n t\u1ea1i.') + '">' +
       '<div class="cfg-section-header"><span>' + escapeHtml(name) + '</span><div class="legend-actions">' +
       '<button type="button" class="win95-btn btn-xs btn-cfg-single" data-config-key="' + key + '" title="Config ' + escapeHtml(name) + '"' + (file.found ? '' : ' disabled') + '>Config</button>' +
       compileBtn +
@@ -1750,7 +1750,7 @@ async function syncDatabaseConfigToOpenTabs(triggerBtn = null) {
     if (!dbHost || !dbName || !dbUser) {
       showAlert(
         'Sync Database Config',
-        'Project hi?n t?i thi?u th?ng tin Server, Database ho?c User ?? ??ng b? sang c?c project kh?c.',
+        'Project hi\u1ec7n t\u1ea1i thi\u1ebfu th\u00f4ng tin Server, Database ho\u1eb7c User \u0111\u1ec3 \u0111\u1ed3ng b\u1ed9 sang c\u00e1c project kh\u00e1c.',
         '[!]'
       );
       return;
@@ -1807,7 +1807,7 @@ async function syncDatabaseConfigToOpenTabs(triggerBtn = null) {
       await autoTestDatabaseForTab(activeTab);
     }
 
-    const summary = `?? ??ng b? database.properties (${dbHost} / ${dbName} / ${dbUser}) sang ${openTabs.length} project ?ang m?:\n${results.join('\n')}`;
+    const summary = `\u0110\u00e3 \u0111\u1ed3ng b\u1ed9 database.properties (${dbHost} / ${dbName} / ${dbUser}) sang ${openTabs.length} project \u0111ang m\u1edf:\n${results.join('\n')}`;
     activeTab.footerStatus = `Sync DB Complete (${openTabs.length} tab, ${formatCurrentTime()})`;
     appendTabLog(activeTab, summary);
     if (activeTab.id === activeTabId) renderFooterUI(activeTab);
@@ -2571,7 +2571,7 @@ function updatePortForwardLink() {
   const link = document.getElementById('pubip-pf-external-link');
   const endpoint = publicIpTomcatEndpoint;
   const url = endpoint && valid ? endpoint.protocol + '//' + endpoint.hostname + ':' + port : '';
-  link.textContent = url || (endpoint ? 'Nh?p c?ng nh?n h?p l? (1-65535)' : 'Ch?a c? th?ng tin Tomcat');
+  link.textContent = url || (endpoint ? 'Nh\u1eadp c\u1ed5ng nh\u1eadn h\u1ee3p l\u1ec7 (1-65535)' : 'Ch\u01b0a c\u00f3 th\u00f4ng tin Tomcat');
   link.dataset.url = url;
   link.setAttribute('aria-disabled', String(!url || publicIpLoading));
   document.getElementById('modal-btn-add-pf').disabled = publicIpLoading || !url || port === Number(endpoint?.port);
@@ -2943,7 +2943,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const connectAddress = publicIpTomcatEndpoint?.hostname || '';
     const connectPort = Number(publicIpTomcatEndpoint?.port || 0);
     if (!connectAddress || !Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535 || !connectPort || listenPort === connectPort) {
-      showAlert('Port Forward', 'Ch?n c?ng nh?n h?p l? (1-65535) kh?c c?ng Tomcat; IP v? c?ng ??ch l?y t? Apache Tomcat.', '[!]');
+      showAlert('Port Forward', 'Ch\u1ecdn c\u1ed5ng nh\u1eadn h\u1ee3p l\u1ec7 (1-65535) kh\u00e1c c\u1ed5ng Tomcat; IP v\u00e0 c\u1ed5ng \u0111\u00edch l\u1ea5y t\u1eeb Apache Tomcat.', '[!]');
       return;
     }
     void runNetworkHelperAction(
